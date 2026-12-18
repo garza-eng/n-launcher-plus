@@ -8,13 +8,20 @@
 #include <chrono>
 
 namespace nlauncher {
-struct Keys {bool a{},b{},x{},y{},plus{},minus{},l{},r{},zr{},up{},down{},left{},right{},zl{},pad_left{},pad_right{},l3{};};
+struct Keys {bool a{},b{},x{},y{},plus{},minus{},l{},r{},zr{},up{},down{},left{},right{},zl{},pad_left{},pad_right{},l3{},r3{};};
 enum class Action {None, Launch, LaunchSw1, ListDonors, Inspect, Prepare, Probe, Logs, CheckUpdate, InstallUpdate, Restart, Exit};
 struct DonorEntry {std::uint64_t id{};std::string name;};
 struct ModEntry {std::string name;bool enabled{};};
 struct Request {Action action{};std::string path;std::string id;std::string title;nx2link::MemoryProfile memory{};std::string update_path{};std::vector<std::string> dlc_paths{};bool dlc_off{};};
 class Menu {
 public:
+    enum class Cue {Move,Select,Back,Tab,Favorite,Error,Launch,Stop};
+    void (*play)(Cue,int)=nullptr;
+    bool audio_ready=false;
+    void remember_play(bool rollback=false);
+    void launch_progress(float value){progress=value;}
+    void draw_launch_clean(SwitchFrontend::Ui::Canvas&);
+    void signal_error(){sound(Cue::Error);}
     void start();
     struct Storage {std::uint64_t free_bytes{},total_bytes{};};
     Storage (*read_storage)()=nullptr;
@@ -57,7 +64,24 @@ private:
     std::string draft;
     std::size_t caret{};
     unsigned blink_start{};
-    bool persist(Flow::Settings);
+    bool persist(Flow::Settings,bool quiet=false);
+    Request handle(Keys);
+    void sound(Cue);
+    void begin_typing(int,std::string);
+    void finish_typing(std::string);
+    void view_input(Keys);
+    void view_draw(SwitchFrontend::Ui::Canvas&);
+    void clear_view();
+    void rebuild_view(std::string keep={});
+    void read_preferences();
+    std::string group_name(int)const;
+    const char* sort_label()const;
+    bool filtered()const{return played_only||favorites_only||active_group||!query.empty();}
+    std::vector<Flow::Game> catalog;
+    std::vector<int> groups;
+    std::string query,old_play;
+    bool played_only=false,menu_audio=true,launch_audio=true,assign_group=false,favorites_only=false,play_written=false;
+    int columns=5,volume=70,view_row=0,group_row=0,active_group=0,typing=0,sort_mode=0,audio_row=0;
     bool first_tab(const Flow::Game&)const;
     void sort_shelf(std::vector<Flow::Game>&)const;
     void relocate(int);
@@ -82,7 +106,7 @@ private:
     SwitchFrontend::Ui::Font font;
     std::string folder{Flow::kDefaultGames},picker{ "/" },title,detail;
     std::vector<std::string> dirs;
-    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Update,Restart,Settings,Rename,Cover,Edit,Move} screen{Screen::Library};
+    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Update,Restart,Settings,Rename,Cover,Edit,Move,Audio,View,Groups,RemoveGroup} screen{Screen::Library};
     int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},mods_cursor{},upd_cursor{},delete_cursor{},game_lang{};
     std::string upd_picker{"/"};
     std::vector<std::string> upd_entries;

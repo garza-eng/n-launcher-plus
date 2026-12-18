@@ -27,6 +27,13 @@ extern "C" { struct CpuWindow; CpuWindow* cpuwinGet(NWindow*); Result cpuwinWait
 #include <algorithm>
 #include <cstdlib>
 #include <map>
+#include <cmath>
+#include <new>
+#if __has_include(<switch/services/audout.h>)
+#include <switch/services/audout.h>
+#endif
+#include "plus_audio.inc"
+#include "plus_zoom.inc"
 extern "C" const unsigned char nl_runtime_begin[],nl_runtime_end[];
 namespace {
 void remove_tree_horizon(const std::filesystem::path& p){
@@ -346,15 +353,40 @@ int main(int argc,char** argv){
         };
         menu.animate_before_launch=true;
         menu.start();
+        menu.play=plus_audio::play;
+        menu.audio_ready=plus_audio::open();
     }
     catch(const std::exception& e){startup_error=true;menu.report("Dados preservados",std::string(e.what())+". Feche o aplicativo para organizar as pastas.");}
     nx2link::UpdateManifest pending_update;
     FrameStats intro_stats,loading_stats;
+    FrameStats zoom_stats;
+    auto zoom_to_black=[&](){
+        // The worker is finished. Keep this phase bounded if presentation stalls.
+        plus_audio::close();
+        std::unique_ptr<u32[]> snapshot(new(std::nothrow) u32[896*512]);
+        if(!snapshot)return;
+        menu.draw_launch_clean(*canvas);
+        for(int y=0;y<512;++y)
+            std::copy_n(canvas->Data()+(y+73)*1280+192,896,snapshot.get()+896*y);
+        using Clock=std::chrono::steady_clock;
+        const auto started=Clock::now();
+        auto& stats=zoom_stats;stats.reset();
+        for(;;){
+            stats.draw_start=Clock::now();
+            float t=std::chrono::duration<float>(stats.draw_start-started).count()/.35f;
+            zoom_frame(*canvas,snapshot.get(),t);
+            stats.draw_end=Clock::now();
+            if(!present(fb,*canvas,&stats)||t>=1.f)break;
+        }
+    };
     bool leave=false;
     while(appletMainLoop()){
+        plus_audio::pump();
+        menu.audio_ready=plus_audio::available();
         padUpdate(&pad);auto bits=padGetButtonsDown(&pad);Keys k;
         k.a=bits&HidNpadButton_A;k.b=bits&HidNpadButton_B;k.x=bits&HidNpadButton_X;k.y=bits&HidNpadButton_Y;k.plus=bits&HidNpadButton_Plus;k.minus=bits&HidNpadButton_Minus;
         k.r=bits&HidNpadButton_R;k.l=bits&HidNpadButton_L;k.zr=bits&HidNpadButton_ZR;k.zl=bits&HidNpadButton_ZL;
+        k.r3=(bits&HidNpadButton_StickR)!=0;
         k.l3=(bits&HidNpadButton_StickL)!=0;
         if(startup_error){if(k.b||k.plus)break;menu.draw(*canvas);if(!present(fb,*canvas))break;continue;}
         k.pad_left=bits&HidNpadButton_Left;
@@ -366,10 +398,13 @@ int main(int argc,char** argv){
             if(job->done.load()){
                 threadWaitForExit(&job->thread);threadClose(&job->thread);
                 if(job->request.action==Action::Launch || job->request.action==Action::LaunchSw1){
+                    zoom_stats={};
+                    if(job->success&&!job->cancel.load())zoom_to_black();
                     // One summary after preparation. Never write to the SD on each frame.
                     if(auto* f=std::fopen("sdmc:/switch/n-launcher/logs/animation.log","w")){
                         intro_stats.print(f,"opening");
                         loading_stats.print(f,"loading");
+                        if(zoom_stats.count)zoom_stats.print(f,"zoom");
                         std::fclose(f);
                     }
                 }
@@ -380,7 +415,7 @@ int main(int argc,char** argv){
                     launch_trace("handoff.begin",loader);
                     const auto next_rc=envSetNextLoad(loader.c_str(),args.c_str());
                     launch_trace("handoff.result",std::to_string(next_rc));
-                    if(R_SUCCEEDED(next_rc))leave=true;
+                    if(R_SUCCEEDED(next_rc)){menu.remember_play();leave=true;}
                     else{job->success=false;job->result=menu.tr("O hbmenu não aceitou iniciar o carregador. Consulte os registros.","hbmenu refused to start the loader. Check the logs.");}
                 }
                 if(job->success&&job->request.action==Action::LaunchSw1){
@@ -470,9 +505,11 @@ int main(int argc,char** argv){
                         }
                     }
                     char lmsg[512]{};
+                    menu.remember_play();
                     const int lrc=lfs_launch(&lg,lmsg,sizeof lmsg);
                     if(lrc==0){framebufferClose(&fb);svcExitProcess();}
                     job->success=false;
+                    menu.remember_play(true);
                     job->result=lmsg[0]?std::string(lmsg):std::string(menu.tr("Não foi possível iniciar via LayeredFS.","Could not launch via LayeredFS."));
                 }
                 if(job->success&&job->request.action==Action::CheckUpdate&&job->cancel.load()){job->success=false;job->result=menu.tr("Verificação cancelada.","Check canceled.");}
@@ -480,7 +517,10 @@ int main(int argc,char** argv){
                 else if(job->success&&job->request.action==Action::InstallUpdate)menu.offer_restart();
                 else if(job->automatic)menu.finish_auto_check(!job->success,job->cancel.load());
                 else menu.finish_job(job->success?menu.tr("Operação concluída","Operation complete"):menu.tr("Operação interrompida","Operation interrupted"),job->result+menu.tr("\nRegistro: /switch/n-launcher/logs/","\nLog: /switch/n-launcher/logs/"));
+                if(!job->success&&!job->cancel.load()&&!job->automatic)menu.signal_error();
                 job.reset();completed_job=true;
+            }else if(menu.showing_launch()){
+                menu.launch_progress(job->fraction.load());
             }else{std::lock_guard<std::mutex> guard(job->lock);menu.report(job->request.action==Action::CheckUpdate||job->request.action==Action::InstallUpdate?menu.tr("Atualizações","Updates"):menu.tr("Preparando e verificando","Preparing and verifying"),job->message,true,job->fraction.load());}
         }
         if(leave)break;
@@ -532,6 +572,7 @@ int main(int argc,char** argv){
 
             }
         }
+        if(was_launching&&!menu.showing_launch()&&!k.b&&!completed_job)menu.signal_error();
         FrameStats* stats=menu.showing_launch()?(job?&loading_stats:&intro_stats):nullptr;
         if(stats)stats->draw_start=FrameStats::Clock::now();
         menu.draw(*canvas);
@@ -541,5 +582,6 @@ int main(int argc,char** argv){
     // Do not release shared buffers while a native worker still owns them.
     if(job){job->cancel.store(true);threadWaitForExit(&job->thread);threadClose(&job->thread);}
     if(leave)launch_trace("frontend.exit.for.next_app");
+    plus_audio::close();
     framebufferClose(&fb);return 0;
 }

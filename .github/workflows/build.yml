@@ -219,7 +219,7 @@ jobs:
           base = aset + offset
           if offset < 56 or size < 0x3070 or base+size > len(data) or offset < icon_at+icon_size:
               raise SystemExit("Missing or invalid NACP")
-          fields = [(0x3060, 16, b"0.5.0")]
+          fields = [(0x3060, 16, b"0.6.0")]
           for lang in range(16):
               start = lang * 0x300
               fields.extend([(start, 512, b"N Launcher+"),
