@@ -4,6 +4,7 @@
 #include "nx2link/profile.hpp"
 #include "ui_views.h"
 #include <map>
+#include <vector>
 #include <cstdint>
 #include <chrono>
 
@@ -59,7 +60,7 @@ private:
     void open_covers();
     void show_cover();
     Flow::Settings appearance;
-    SwitchFrontend::Ui::Image preview{};
+    std::vector<SwitchFrontend::Ui::u32> preview;
     std::vector<std::string> cover_files;
     std::string draft;
     std::size_t caret{};
@@ -79,7 +80,7 @@ private:
     bool filtered()const{return played_only||favorites_only||active_group||!query.empty();}
     std::vector<Flow::Game> catalog;
     std::vector<int> groups;
-    std::string query,old_play;
+    std::string query;
     bool played_only=false,menu_audio=true,launch_audio=true,assign_group=false,favorites_only=false,play_written=false;
     int columns=5,volume=70,view_row=0,group_row=0,active_group=0,typing=0,sort_mode=0,audio_row=0;
     bool first_tab(const Flow::Game&)const;
@@ -93,6 +94,16 @@ private:
     int last_focus=-1;
     bool last_tab=false;
     std::chrono::steady_clock::time_point focus_start{};
+    void draw_page(SwitchFrontend::Ui::Canvas&);
+    void visual_input(Keys);
+    void load_wall();
+    void close_session();
+    Flow::Settings before_session;
+    std::vector<SwitchFrontend::Ui::u32> wall,previous;
+    std::chrono::steady_clock::time_point motion_start{};
+    bool light=false,transition=false,slide=false,has_frame=false;
+    int tint=0,visual_row=0;
+    unsigned long edit_minutes=0;
     void scan();void folders();void save();
     void text(SwitchFrontend::Ui::Canvas&,int,int,std::string_view,int=20,SwitchFrontend::Ui::u32=0);
     std::string fit(std::string,int,int);
@@ -102,11 +113,15 @@ private:
     std::vector<Flow::Game> games, other_games;
     bool tabs_dirty=false;
     std::map<std::string,unsigned> badge_flags;
-    std::map<std::string,SwitchFrontend::Ui::Image> icons;
+    struct CachedCover {
+        int size{};
+        std::vector<SwitchFrontend::Ui::u32> library,editor;
+    };
+    std::map<std::string,CachedCover> icons;
     SwitchFrontend::Ui::Font font;
     std::string folder{Flow::kDefaultGames},picker{ "/" },title,detail;
     std::vector<std::string> dirs;
-    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Update,Restart,Settings,Rename,Cover,Edit,Move,Audio,View,Groups,RemoveGroup} screen{Screen::Library};
+    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Update,Restart,Settings,Rename,Cover,Edit,Move,Audio,View,Groups,RemoveGroup,Visual,PlayTime} screen{Screen::Library};
     int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},mods_cursor{},upd_cursor{},delete_cursor{},game_lang{};
     std::string upd_picker{"/"};
     std::vector<std::string> upd_entries;

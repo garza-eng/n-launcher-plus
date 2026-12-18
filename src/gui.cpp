@@ -18,8 +18,25 @@
 namespace nlauncher {
 using namespace SwitchFrontend::Ui;
 namespace {
-const u32 bg=MakeColor(10,15,32),panel=MakeColor(29,37,57),line=MakeColor(43,54,70);
-const u32 white=MakeColor(238,244,250),muted=MakeColor(144,162,184),accent=MakeColor(80,226,184);
+u32 bg=MakeColor(10,15,32),panel=MakeColor(29,37,57),line=MakeColor(43,54,70);
+u32 white=MakeColor(238,244,250),muted=MakeColor(144,162,184),accent=MakeColor(80,226,184);
+u32 highlight=MakeColor(36,72,69);
+u32 blend_ui(u32 a,u32 b,unsigned weight){
+    constexpr u32 mask=0xff00ffu;
+    const auto pair=[weight](u32 x,u32 y){return (((x&mask)*(256-weight)+(y&mask)*weight)>>8)&mask;};
+    return 0xff000000u|pair(a,b)|(pair(a>>8,b>>8)<<8);
+}
+void palette(bool light,int tint){
+    const u32 dark_inks[]={MakeColor(80,226,184),MakeColor(108,190,255),MakeColor(201,161,255),MakeColor(255,144,151),MakeColor(255,206,98),MakeColor(99,227,244)};
+    const u32 light_inks[]={MakeColor(0,109,85),MakeColor(0,89,169),MakeColor(109,55,168),MakeColor(171,40,67),MakeColor(138,79,0),MakeColor(0,102,126)};
+    accent=light?light_inks[tint]:dark_inks[tint];
+    bg=light?MakeColor(238,243,249):MakeColor(10,15,32);
+    panel=light?MakeColor(255,255,255):MakeColor(29,37,57);
+    line=light?MakeColor(205,216,229):MakeColor(43,54,70);
+    white=light?MakeColor(19,32,51):MakeColor(238,244,250);
+    muted=light?MakeColor(67,85,106):MakeColor(159,177,198);
+    highlight=blend_ui(bg,accent,36);
+}
 // ScanGames caches NUP counts as "1 update, 2 added contents".
 // Merged files can carry a display version without a separate update record.
 struct EmbeddedCounts { unsigned updates{},addons{}; };
@@ -55,7 +72,7 @@ std::string file_version(const Flow::Game& g,const char* missing){
 // Rasterize once at 208 x 208 samples, then reuse the 26 x 26 tiles.
 struct StatusTiles {
     static constexpr int side=26;
-    u32 pixels[2][2][side][side]{};
+    unsigned char pixels[2][side][side]{};
     static bool inside(bool puzzle,double x,double y){
         const double r=x*x+y*y;
         if(r>=10.75*10.75 && r<=12.65*12.65)return true;
@@ -75,18 +92,16 @@ struct StatusTiles {
             int hits=0;
             for(int v=0;v<8;++v)for(int u=0;u<8;++u)
                 hits+=inside(type!=0,i-13+(u+.5)/8,j-13+(v+.5)/8);
-            const auto mix=[hits](int base,int ink){return (base*(64-hits)+ink*hits+32)/64;};
-            pixels[type][0][j][i]=MakeColor(mix(10,112),mix(15,125),mix(32,141));
-            pixels[type][1][j][i]=MakeColor(mix(10,255),mix(15,255),mix(32,255));
+            pixels[type][j][i]=static_cast<unsigned char>(hits);
         }
     }
 };
 void status_icon(Canvas& c,int x,int y,bool puzzle,bool active){
     static const StatusTiles tiles;
-    const auto& tile=tiles.pixels[puzzle][active];
+    const auto& tile=tiles.pixels[puzzle];
     for(int j=0;j<StatusTiles::side;++j)
         for(int i=0;i<StatusTiles::side;++i)
-            c.Data()[(y-13+j)*c.Width()+x-13+i]=tile[j][i];
+            {auto& dst=c.Data()[(y-13+j)*c.Width()+x-13+i];dst=blend_ui(dst,active?white:blend_ui(bg,white,115),tile[j][i]*4);}
 }
 void edit_symbol(Canvas& c,int x,int y,int type,u32 ink){
     auto stroke=[&](int a,int b,int d,int e){
@@ -112,14 +127,63 @@ void edit_symbol(Canvas& c,int x,int y,int type,u32 ink){
         for(int i=0;i<10;++i)stroke(pts[i][0],pts[i][1],pts[i+1][0],pts[i+1][1]);
     }
 }
-void image(Canvas& c,const Image& i,int x,int y,int w,int h,int radius=0){
-    if(i.Empty())return;
-    for(int dy=0;dy<h;++dy){
-        const int d=std::max(0,radius-1-std::min(dy,h-1-dy));
+// Pre-filter large reductions, then bilinearly sample at pixel centers.
+// Store only display-sized pixels. The original image remains untouched.
+std::vector<u32> scale_cover(const Image& source,int side){
+    if(source.Empty()||source.w<=0||source.h<=0||side<=0)return {};
+    int width=source.w,height=source.h;
+    std::vector<u32> reduced;
+    auto read=[&](int pos)->u32{return reduced.empty()?source.px[pos]:reduced[pos];};
+    while(width>=2*side && height>=2*side){
+        const int w=width/2,h=height/2;
+        std::vector<u32> next(w*h);
+        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+            const int p=2*y*width+2*x;
+            const u32 a=read(p),b=read(p+1),d=read(p+width),e=read(p+width+1);
+            u32 result=0;
+            for(int shift=0;shift<32;shift+=8){
+                const u32 sum=((a>>shift)&255u)+((b>>shift)&255u)+((d>>shift)&255u)+((e>>shift)&255u);
+                result|=((sum+2)/4)<<shift;
+            }
+            next[y*w+x]=result;
+        }
+        reduced.swap(next);width=w;height=h;
+    }
+    if(width==side&&height==side&&!reduced.empty())return reduced;
+    struct Tap {int lo,hi;unsigned weight;};
+    auto axis=[side](int n){
+        std::vector<Tap> taps(side);
+        for(int i=0;i<side;++i){
+            const int position=std::clamp((2*i+1)*n*128/side-128,0,(n-1)*256);
+            taps[i]={position/256,std::min(n-1,position/256+1),unsigned(position%256)};
+        }
+        return taps;
+    };
+    const auto xs=axis(width),ys=axis(height);
+    std::vector<u32> out(side*side);
+    for(int y=0;y<side;++y){
+        const auto v=ys[y];
+        for(int x=0;x<side;++x){
+            const auto u=xs[x];
+            const auto a=read(v.lo*width+u.lo),b=read(v.lo*width+u.hi);
+            const auto d=read(v.hi*width+u.lo),e=read(v.hi*width+u.hi);
+            u32 pixel=0;
+            for(int shift=0;shift<32;shift+=8){
+                const auto top=((a>>shift)&255u)*(256-u.weight)+((b>>shift)&255u)*u.weight;
+                const auto bottom=((d>>shift)&255u)*(256-u.weight)+((e>>shift)&255u)*u.weight;
+                pixel|=((top*(256-v.weight)+bottom*v.weight+32768u)>>16)<<shift;
+            }
+            out[y*side+x]=pixel;
+        }
+    }
+    return out;
+}
+void paint_cover(Canvas& c,const std::vector<u32>& pixels,int x,int y,int side,int radius=0){
+    for(int dy=0;dy<side;++dy){
+        const int d=std::max(0,radius-1-std::min(dy,side-1-dy));
         int inset=0;
         while(inset<radius && (radius-inset)*(radius-inset)+d*d>radius*radius)++inset;
-        for(int dx=inset;dx<w-inset;++dx)
-            c.Data()[(y+dy)*c.Width()+x+dx]=i.px[(dy*i.h/h)*i.w+dx*i.w/w];
+        std::copy_n(pixels.data()+dy*side+inset,side-2*inset,c.Data()+(y+dy)*c.Width()+x+inset);
     }
 }
 Flow::Settings game_settings(const Flow::Game& game){
@@ -275,7 +339,7 @@ bool read_cover(const std::string& name,Image& out){
     out=Image{};
     if(!cover_name(name))return false;
     try{
-        Images::LoadFile(Flow::OnCard(std::string(covers_dir)+"/"+name),out,256);
+        Images::LoadFile(Flow::OnCard(std::string(covers_dir)+"/"+name),out,1024);
         if(!out.Empty()&&out.w==out.h)return true;
     }catch(const std::exception&){}
     out=Image{};
@@ -313,7 +377,7 @@ void Menu::save_appearance(bool cover,const std::string& value){
         rebuild_view(id);
         if(games.empty()||appearance_id(games[selected])!=id){screen=Screen::Library;return;}
     }
-    preview=Image{};
+    preview.clear();
     screen=from_edit?Screen::Edit:Screen::Options;
 }
 bool Menu::persist(Flow::Settings changed,bool quiet){
@@ -346,6 +410,99 @@ bool Menu::first_tab(const Flow::Game& g)const{
     return it==appearance.end()?g.is_switch1:it->second=="1";
 }
 #include "library_plus.inc"
+namespace {
+constexpr const char* wall_dir="/switch/n-launcher/backgrounds";
+std::string duration_text(unsigned long seconds){
+    return std::to_string(seconds/3600)+" h "+std::to_string(seconds/60%60)+" min";
+}
+}
+void Menu::close_session(){
+    if(!appearance.count("active_game"))return;
+    auto cfg=appearance;
+    const auto now=std::time(nullptr);
+    const auto start=number(cfg,"active_time");
+    if(start&&now>0&&static_cast<unsigned long>(now)>start){
+        const auto delta=static_cast<unsigned long>(now)-start;
+        const auto key="seconds_"+cfg.at("active_game");
+        if(delta<=43200)cfg[key]=std::to_string(number(cfg,key)+delta);
+    }
+    cfg.erase("active_game");cfg.erase("active_time");
+    persist(std::move(cfg),true);
+}
+void Menu::load_wall(){
+    wall.clear();
+    const auto it=appearance.find("wall");
+    if(it==appearance.end()||!cover_name(it->second))return;
+    try{
+        Image src{};
+        Images::LoadFile(Flow::OnCard(std::string(wall_dir)+"/"+it->second),src,1920);
+        if(src.Empty()||src.w<=0||src.h<=0)return;
+        std::vector<u32> result(1280*720);
+        const double step=std::min(src.w/1280.,src.h/720.);
+        for(int y=0;y<720;++y){
+            int sy=std::clamp(int(src.h*.5+(y-359.5)*step),0,int(src.h)-1);
+            for(int x=0;x<1280;++x){
+                int sx=std::clamp(int(src.w*.5+(x-639.5)*step),0,int(src.w)-1);
+                result[y*1280+x]=blend_ui(bg,src.px[sy*src.w+sx],light?46:49);
+            }
+        }
+        wall.swap(result);
+    }catch(const std::exception&){}
+}
+void Menu::visual_input(Keys k){
+    if(k.b){screen=Screen::Settings;return;}
+    if(k.up)visual_row=(visual_row+2)%3;
+    if(k.down)visual_row=(visual_row+1)%3;
+    if(!k.a&&!k.left&&!k.right)return;
+    auto cfg=appearance;
+    if(visual_row==0)cfg["light"]=light?"0":"1";
+    else if(visual_row==1)cfg["tint"]=std::to_string((tint+(k.left?5:1))%6);
+    else try{
+        std::filesystem::create_directories(std::filesystem::u8path(Flow::OnCard(wall_dir)));
+        std::vector<std::string> files,choices{""};
+        Flow::ListFolders(wall_dir,&files);
+        for(auto& f:files)if(cover_name(f))choices.push_back(f);
+        std::sort(choices.begin()+1,choices.end());
+        auto pos=std::find(choices.begin(),choices.end(),cfg["wall"]);
+        const int n=int(choices.size());
+        const int i=pos==choices.end()?0:(int(pos-choices.begin())+(k.left?n-1:1))%n;
+        if(i)cfg["wall"]=choices[i];else cfg.erase("wall");
+    }catch(const std::exception& ex){report(tr("Imagem","Background"),ex.what());return;}
+    if(!persist(std::move(cfg)))return;
+    light=number(appearance,"light")==1;
+    tint=int(number(appearance,"tint")%6);
+    palette(light,tint);
+    if(visual_row!=1)load_wall();
+}
+void Menu::draw(Canvas& c){
+    using Clock=std::chrono::steady_clock;
+    palette(light,tint);
+    if(transition){
+        transition=false;
+        try{previous.assign(c.Data(),c.Data()+1280*720);}
+        catch(const std::bad_alloc&){previous.clear();}
+        motion_start=Clock::now();
+    }
+    draw_page(c);
+    has_frame=!working&&!launch_active;
+    if(previous.empty())return;
+    const float t=std::chrono::duration<float>(Clock::now()-motion_start).count()/(slide?.16f:.12f);
+    if(t>=1||!has_frame){previous.clear();return;}
+    const float ease=t*t*(3-2*t);
+    const int shift=slide?int((switch1_tab?-32:32)*(1-ease)):0;
+    const int offset=slide?0:int(9*(1-ease));
+    const unsigned weight=unsigned(256*ease);
+    for(int y=719;y>=0;--y){
+        auto* row=c.Data()+y*1280;
+        const auto* from=c.Data()+std::max(0,y-offset)*1280;
+        for(int j=0;j<1280;++j){
+            const int x=shift>0?1279-j:j;
+            const int src=x-shift;
+            row[x]=blend_ui(previous[y*1280+x],src>=0&&src<1280&&y>=offset?from[src]:bg,weight);
+        }
+    }
+}
+
 void Menu::sort_shelf(std::vector<Flow::Game>& shelf)const{
     auto rank=[this](const Flow::Game& g){
         const auto it=appearance.find("rank_"+appearance_id(g));
@@ -368,12 +525,13 @@ void Menu::relocate(int to){
     selected=to;
 }
 void Menu::show_cover(){
-    preview=Image{};
-    if(cover_index>0)read_cover(cover_files[cover_index-1],preview);
+    Image original{};
+    if(cover_index>0)read_cover(cover_files[cover_index-1],original);
     else{
         const auto& g=games[selected];
-        if(!g.id.empty())Images::LoadFile(Flow::OnCard(std::string(Flow::kCache)+"/"+g.id+".jpg"),preview,256);
+        if(!g.id.empty())Images::LoadFile(Flow::OnCard(std::string(Flow::kCache)+"/"+g.id+".jpg"),original,256);
     }
+    preview=scale_cover(original,256);
 }
 void Menu::open_covers(){
     cover_files.clear();cover_index=0;
@@ -398,6 +556,11 @@ void Menu::scan(){
     appearance=Flow::ReadSettings(custom_file);
     if(appearance.empty()&&!Flow::Exists(custom_file))
         appearance=Flow::ReadSettings(std::string(custom_file)+".bak");
+    if(initial_scan)close_session();
+    light=number(appearance,"light")==1;
+    tint=int(number(appearance,"tint")%6);
+    palette(light,tint);
+    load_wall();
     games=Flow::ScanGames(folder);
     for(auto& g:games){
         if(!g.is_switch1&&g.format=="nup"&&!g.id.empty()&&Flow::ReadSettings(g.Folder()+"/game.cfg")["force_lfs"]=="1")
@@ -603,11 +766,15 @@ Request Menu::update(Keys k){
     const int old=selected;
     const bool fav=before==Screen::Edit&&edit_row==3&&k.a;
     auto result=handle(k);
+    if(before!=screen||tab!=switch1_tab){
+        transition=has_frame&&!working&&!was_busy&&!launch_active&&!opening;
+        slide=tab!=switch1_tab;
+    }
     if(was_busy){
         if(k.b){sound(Cue::Stop);sound(Cue::Back);}
     }else if(opening)sound(Cue::Launch);
     else if(screen==Screen::Message&&before!=screen&&!working)sound(Cue::Error);
-    else if(tab!=switch1_tab)sound(Cue::Tab);
+    else if(tab!=switch1_tab)return result;
     else if(fav)sound(Cue::Favorite);
     else if(k.b||(before==Screen::Rename&&k.x))sound(Cue::Back);
     else if(k.a||k.x||k.y||k.plus||k.minus||k.r3||before!=screen)sound(Cue::Select);
@@ -716,7 +883,7 @@ Request Menu::handle(Keys k){
         return {};
     }
     if(screen==Screen::Cover){
-        if(k.b){preview=Image{};screen=from_edit?Screen::Edit:Screen::Options;return {};}
+        if(k.b){preview.clear();screen=from_edit?Screen::Edit:Screen::Options;return {};}
         if(k.x){open_covers();return {};}
         const int old=cover_index;
         const int last=static_cast<int>(cover_files.size());
@@ -725,11 +892,25 @@ Request Menu::handle(Keys k){
         if(k.left)cover_index=std::max(0,cover_index-6);
         if(k.right)cover_index=std::min(last,cover_index+6);
         if(cover_index!=old)show_cover();
-        if(k.a&&(cover_index==0||!preview.Empty()))
+        if(k.a&&(cover_index==0||!preview.empty()))
             save_appearance(true,cover_index?cover_files[cover_index-1]:std::string{});
         return {};
     }
+    if(screen==Screen::Visual){visual_input(k);return {};}
+    if(screen==Screen::PlayTime){
+        if(k.b){screen=Screen::Options;return {};}
+        if(k.x)edit_minutes=0;
+        const int delta=(k.right-k.left)+60*(k.up-k.down);
+        edit_minutes=std::clamp<long>(long(edit_minutes)+delta,0,6000000);
+        if(k.a){
+            auto cfg=appearance;
+            cfg["seconds_"+appearance_id(games[selected])]=std::to_string(edit_minutes*60);
+            if(persist(std::move(cfg)))screen=Screen::Options;
+        }
+        return {};
+    }
     if(screen==Screen::Settings){
+        if(k.y){visual_row=0;screen=Screen::Visual;return {};}
         if(k.x){audio_row=0;screen=Screen::Audio;return {};}
         if(k.b){screen=Screen::Library;return {};}
         if(k.up)settings_cursor=(settings_cursor+4)%5;
@@ -909,6 +1090,10 @@ Request Menu::handle(Keys k){
         return {};
     }
     if(screen==Screen::Options){
+        if(k.r3){
+            edit_minutes=number(appearance,"seconds_"+appearance_id(games[selected]))/60;
+            screen=Screen::PlayTime;return {};
+        }
         if(k.b){screen=Screen::Library;return {};}
         if(k.x){
             draft=display_title(games[selected]);caret=draft.size();blink_start=frames;letter=0;lower_case=false;
@@ -1525,7 +1710,7 @@ void draw_header_logo(Canvas& c){
     for(int y=0;y<56;++y)for(int x=0;x<56;++x){
         const auto* p=logo_alpha+224*y+2*x;
         const int a=(p[0]+p[1]+p[112]+p[113]+2)/4;
-        if(a)c.Data()[(6+y)*c.Width()+26+x]=MakeColor(10+245*a/255,15+240*a/255,32+223*a/255);
+        if(a){auto& dst=c.Data()[(6+y)*c.Width()+26+x];dst=blend_ui(dst,white,a);}
     }
 }
     // One symmetric quarter of the glow, sampled every two pixels.
@@ -1654,7 +1839,7 @@ void Menu::draw_launch_clean(Canvas& c){
     const auto elapsed=std::chrono::steady_clock::now()-launch_origin;
     draw_launch_mark(c,int(std::min<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count(),2000000000)),false);
 }
-void Menu::draw(Canvas& c){
+void Menu::draw_page(Canvas& c){
     ++frames;
     if(launch_active && working && screen==Screen::Message){
         const int ms=int(std::min<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-launch_origin).count(),2000000000));
@@ -1667,14 +1852,15 @@ void Menu::draw(Canvas& c){
         text(c,42,678,cancel?tr("Cancelando…","Canceling…"):tr("B  Cancelar","B  Cancel"),17,muted);
         return;
     }
-    c.Clear(bg);
+    if(wall.empty())c.Clear(bg);
+    else std::copy(wall.begin(),wall.end(),c.Data());
     const bool editing=screen==Screen::Edit||screen==Screen::Move;
     draw_header_logo(c);
     text(c,395,44,"ZL",17,muted);
     text(c,470,46,"Switch 1",23,switch1_tab?white:muted);
     text(c,660,46,"Switch 2",23,switch1_tab?muted:white);
     text(c,823,44,"ZR",17,muted);
-    c.FillRoundRect(switch1_tab?466:656,56,103,6,3,MakeColor(252,96,98));
+    c.FillRoundRect(switch1_tab?466:656,56,103,6,3,accent);
     const std::time_t now=std::time(nullptr);
     if(const auto* clock_time=std::localtime(&now)){
         char buf[24]{};
@@ -1721,14 +1907,21 @@ void Menu::draw(Canvas& c){
             const bool focus=i==selected;
             const std::string key=g.id.empty()?g.path:g.id;
             auto [it,added]=icons.try_emplace(key);
-            if(added){
+            auto& cached=it->second;
+            const int normal=columns==3?376:columns==6?182:212;
+            if(added||cached.size!=normal){
+                Image original{};
                 const auto custom=appearance.find("cover_"+appearance_id(g));
-                const bool loaded=custom!=appearance.end()&&read_cover(custom->second,it->second);
-                if(!loaded&&!g.id.empty())Images::LoadFile(Flow::OnCard(std::string(Flow::kCache)+"/"+g.id+".jpg"),it->second,256);
+                const bool loaded=custom!=appearance.end()&&read_cover(custom->second,original);
+                if(!loaded&&!g.id.empty())Images::LoadFile(Flow::OnCard(std::string(Flow::kCache)+"/"+g.id+".jpg"),original,256);
+                cached.size=normal;
+                cached.library=scale_cover(original,normal);
+                cached.editor=scale_cover(original,196);
             }
+            const auto& pixels=editing?cached.editor:cached.library;
             const int pad=focus?ring:5;
-            c.FillRoundRect(x-pad,y-pad,side+2*pad,side+2*pad,7+pad,focus?MakeColor(54,237,243):line);
-            if(!it->second.Empty())image(c,it->second,x,y,side,side,8);
+            c.FillRoundRect(x-pad,y-pad,side+2*pad,side+2*pad,7+pad,focus?accent:line);
+            if(!pixels.empty())paint_cover(c,pixels,x,y,side,8);
             else{
                 c.FillRect(x,y,side,side,panel);
                 text(c,x+side/2-31,y+side/2+15,"N+",43,accent);
@@ -1771,7 +1964,7 @@ void Menu::draw(Canvas& c){
             }
         }
         // Evict only off-page artwork, never the page being drawn.
-        for(auto it=icons.begin();icons.size()>24 && it!=icons.end();){
+        for(auto it=icons.begin();icons.size()>(columns==3?9u:18u) && it!=icons.end();){
             bool visible=false;
             for(int i=page;i<std::min(page+count,int(games.size()));++i){
                 const auto& g=games[i];
@@ -1829,9 +2022,32 @@ void Menu::draw(Canvas& c){
         else c.FillRoundRect(238,126,805,476,22,panel);
         if(screen==Screen::Audio||screen==Screen::View||screen==Screen::Groups||screen==Screen::RemoveGroup){
             view_draw(c);
+        }else if(screen==Screen::PlayTime){
+            text(c,276,183,tr("Tempo de jogo estimado","Estimated play time"),28);
+            text(c,276,235,fit(display_title(games[selected]),710,22),22,muted);
+            text(c,276,327,duration_text(edit_minutes*60),46,accent);
+            text(c,276,393,tr("Até reabrir o menu. Pode incluir pausas.","Measured until you reopen N+. May include time away."),18,muted);
+            text(c,276,458,tr("Cima / baixo   Horas      Esq / dir   Minutos","Up / Down   Hours      Left / Right   Minutes"),20);
+            text(c,276,556,tr("X  Zerar      B  Cancelar      A  Salvar","X  Reset      B  Cancel      A  Save"),18,accent);
+        }else if(screen==Screen::Visual){
+            const char* colors[]={tr("Menta","Mint"),tr("Azul","Blue"),tr("Lilás","Lilac"),"Coral",tr("Ouro","Gold"),tr("Ciano","Cyan")};
+            const auto it=appearance.find("wall");
+            const std::string values[]={light?tr("Claro","Light"):tr("Escuro","Dark"),colors[tint],
+                it==appearance.end()?tr("Padrão","Default"):wall.empty()?tr("Indisponível","Unavailable"):it->second};
+            const char* names[]={tr("Tema","Theme"),tr("Cor de destaque","Accent color"),tr("Imagem de fundo","Background")};
+            text(c,274,183,tr("Aparência","Appearance"),28);
+            for(int i=0;i<3;++i){
+                const int y=213+i*68;
+                c.FillRoundRect(265,y,750,56,12,i==visual_row?accent:bg);
+                text(c,284,y+36,names[i],20,i==visual_row?bg:white);
+                text(c,632,y+36,fit(values[i],357,18),18,i==visual_row?bg:white);
+            }
+            text(c,277,464,tr("Imagens PNG / JPG em","Add PNG / JPG images to"),18,muted);
+            text(c,277,497,wall_dir,18);
+            text(c,277,565,tr("Esq / Dir  Alterar      B  Voltar","Left / Right  Change      B  Back"),18,accent);
         }else if(screen==Screen::Settings){
             text(c,270,170,tr("Ajustes do aplicativo","App settings"),26);
-            text(c,613,168,"N Launcher+ 0.6.0  ·  garza-eng / davidkalil10",15,muted);
+            text(c,594,168,"N Launcher+ 0.7.0  ·  garza-eng / davidkalil10",15,muted);
             const char* s_labels[]={
                 tr("Verificar atualizações ao abrir","Check for updates on startup"),
                 tr("Idioma do menu / Language","Menu language / Idioma"),
@@ -1847,11 +2063,13 @@ void Menu::draw(Canvas& c){
                 gl_val,
                 allow_exploit_donors?tr("Permitido (risco!)","Allowed (risk!)"):tr("Bloqueado","Blocked")
             };
+            c.FillRect(269,192,744,2,line);
+            c.FillRect(269,192,104,3,accent);
             for(int i=0;i<5;++i){
-                int y=192+i*50;
-                c.FillRoundRect(265,y,750,38,9,settings_cursor==i?MakeColor(36,72,69):bg);
-                text(c,283,y+26,s_labels[i],18,settings_cursor==i?accent:white);
-                text(c,785,y+26,fit(s_values[i],215,16),16,accent);
+                int y=214+i*47;
+                c.FillRoundRect(265,y,750,38,9,settings_cursor==i?accent:bg);
+                text(c,283,y+26,s_labels[i],18,settings_cursor==i?bg:white);
+                text(c,785,y+26,fit(s_values[i],215,16),16,settings_cursor==i?bg:accent);
             }
             const char* s_help=settings_cursor==0
                 ?tr("Ao abrir o N Launcher, consulta se existe uma nova versão. Você confirma antes de baixar e instalar. A opção R continua disponível.",
@@ -1867,13 +2085,13 @@ void Menu::draw(Canvas& c){
                     "Overrides the language reported to Switch 2 (.nup) games even when the console is in English (e.g., CivSwitch). System keeps the console default.")
                 :tr("Permite listar jogos de exploit (Civ VII, SmileBASIC 4, Seedsow) na escolha MANUAL de doador. Nunca são usados no automático. Risco de afetar o desbloqueio!",
                     "Allows exploit titles (Civ VII, SmileBASIC 4, Seedsow) in MANUAL donor selection. Never used automatically. Risk of affecting your exploit save!");
-            int y=476;for(const auto& row:WrapLines(font,s_help,16,720)){text(c,273,y,row,16,muted);y+=23;}
-            text(c,273,578,tr("A / Esq / Dir  Alterar   ·   X  Som   ·   B  Voltar","A / Left / Right  Change   ·   X  Sound   ·   B  Back"),18,accent);
+            int y=469;for(const auto& row:WrapLines(font,s_help,16,720)){text(c,273,y,row,16,muted);y+=23;}
+            text(c,273,578,tr("A  Alterar       Y  Aparência       X  Som       B  Voltar","A  Change       Y  Appearance       X  Sound       B  Back"),18,accent);
         }else if(screen==Screen::Picker){
             text(c,270,171,tr("Onde estão seus jogos?","Where are your games?"),28);text(c,270,207,fit(picker,730,16),16,accent);
             if(dirs.empty())text(c,273,274,tr("Nenhuma subpasta. Y seleciona esta pasta.","No subfolders. Press Y to use this folder."),19,muted);
             int first=folder_cursor/6*6;
-            for(int i=first;i<std::min(first+6,int(dirs.size()));++i){int y=229+(i-first)*47;c.FillRoundRect(265,y,750,42,8,i==folder_cursor?MakeColor(36,72,69):panel);text(c,282,y+28,fit(dirs[i],705,19),19,i==folder_cursor?accent:white);}
+            for(int i=first;i<std::min(first+6,int(dirs.size()));++i){int y=229+(i-first)*47;c.FillRoundRect(265,y,750,42,8,i==folder_cursor?highlight:panel);text(c,282,y+28,fit(dirs[i],705,19),19,i==folder_cursor?accent:white);}
             text(c,274,574,tr("A  Abrir   ·   B  Voltar   ·   Y  Usar esta pasta","A  Open   ·   B  Back   ·   Y  Use this folder"),18,accent);
         }else if(screen==Screen::Rename){
             text(c,266,172,typing==1?tr("Pesquisar","Search"):typing?tr("Nome da coleção","Collection name"):tr("Renomear jogo","Rename title"),26);
@@ -1919,14 +2137,14 @@ void Menu::draw(Canvas& c){
             const int first=cover_index/6*6;
             for(int i=first;i<=int(cover_files.size())&&i<first+6;++i){
                 const int y=223+(i-first)*46;
-                c.FillRoundRect(265,y,446,40,9,cover_index==i?MakeColor(36,72,69):bg);
+                c.FillRoundRect(265,y,446,40,9,cover_index==i?highlight:bg);
                 const std::string label=i?cover_files[i-1]:std::string(tr("Restaurar original","Restore original"));
                 text(c,281,y+27,fit(label,410,17),17,cover_index==i?accent:white);
             }
             c.FillRoundRect(737,222,278,278,14,bg);
-            if(!preview.Empty())image(c,preview,748,233,256,256);
+            if(!preview.empty())paint_cover(c,preview,748,233,256);
             else text(c,757,367,cover_index?tr("Imagem inválida","Invalid image"):tr("Sem capa","No cover"),17,muted);
-            text(c,270,531,tr("PNG/JPG quadrado (256 x 256). Mantenha a imagem no cartão SD.","Square PNG/JPG (256 x 256). Keep the image on your SD card."),16,muted);
+            text(c,270,531,tr("PNG/JPG quadrado (256 / 512 / 1024). Mantenha a imagem no cartão SD.","Square PNG/JPG (256 / 512 / 1024). Keep the image on your SD card."),16,muted);
             text(c,270,574,tr("A  Aplicar     X  Recarregar     B  Voltar","A  Apply     X  Refresh     B  Back"),18,accent);
         }else if(screen==Screen::Options){
             const auto& g=games[selected];
@@ -1967,11 +2185,11 @@ void Menu::draw(Canvas& c){
             }
             text(c,266,106,fit(display_title(g),520,24),24,white);
             text(c,798,104,fit(g.id,216,15),15,muted);
-            c.FillRoundRect(265,121,750,131,14,MakeColor(32,43,58));
+            c.FillRoundRect(265,121,750,131,14,bg);
             const auto field=[&](int col,int row,const std::string& label,const std::string& value){
-                const int x=284+col*248,y=145+row*59;
+                const int x=281+col*185,y=145+row*59;
                 text(c,x,y,label,14,muted);
-                text(c,x,y+25,fit(value,212,18),18,white);
+                text(c,x,y+25,fit(value,171,16),16,white);
             };
             field(0,0,tr("Plataforma","Platform"),g.is_switch1?"Switch 1":"Switch 2");
             std::string format=g.format;
@@ -1981,6 +2199,9 @@ void Menu::draw(Canvas& c){
             field(0,1,extracted_version?tr("Versão extraída","Extracted version"):tr("Versão do arquivo","File version"),version);
             field(1,1,tr("Atualização","Update"),update_text);
             field(2,1,"DLC",dlc_text);
+            const auto id=appearance_id(g);
+            field(3,0,tr("Aberturas","Launches"),std::to_string(number(appearance,"runs_"+id)));
+            field(3,1,tr("Tempo est.  R3","Est. play time  R3"),duration_text(number(appearance,"seconds_"+id)));
             std::string row_str[9];
             const int nrows=9;
             int active_mods=0;
@@ -2037,7 +2258,7 @@ void Menu::draw(Canvas& c){
             const int rty=nrows>8?21:23;
             const int rtop=265;
             const int rfs=nrows>8?16:17;
-            for(int i=0;i<nrows;++i){int y=rtop+i*rstep;c.FillRoundRect(265,y,750,rh,9,cursor==i?MakeColor(36,72,69):bg);text(c,284,y+rty,fit(row_str[i],710,rfs),rfs,cursor==i?accent:white);}
+            for(int i=0;i<nrows;++i){int y=rtop+i*rstep;c.FillRoundRect(265,y,750,rh,9,cursor==i?highlight:bg);text(c,284,y+rty,fit(row_str[i],710,rfs),rfs,cursor==i?accent:white);}
             text(c,272,622,tr("X  Renomear     Y  Alterar capa","X  Rename title     Y  Change cover"),18,accent);
             text(c,760,622,tr("A  Selecionar    B  Voltar","A  Select    B  Back"),17,muted);
         }else if(screen==Screen::Mods){
@@ -2049,7 +2270,7 @@ void Menu::draw(Canvas& c){
                 int y=232+(i-first)*47;
                 const auto& m=mod_entries[i];
                 const std::string label=(m.enabled?"[X] ":"[ ] ")+(m.name=="."?std::string(tr("Mods (pasta raiz)","Mods (root folder)")):m.name);
-                c.FillRoundRect(265,y,750,41,8,i==mods_cursor?MakeColor(36,72,69):bg);
+                c.FillRoundRect(265,y,750,41,8,i==mods_cursor?highlight:bg);
                 text(c,284,y+27,fit(label,710,18),18,i==mods_cursor?accent:(m.enabled?white:muted));
             }
             text(c,272,564,tr("A  Ativar/Desativar   ·   X  Instruções   ·   B  Voltar","A  Toggle   ·   X  Instructions   ·   B  Back"),17,muted);
@@ -2060,7 +2281,7 @@ void Menu::draw(Canvas& c){
             int first=upd_cursor/6*6;
             for(int i=first;i<std::min(first+6,int(upd_entries.size()));++i){
                 int y=229+(i-first)*47;
-                c.FillRoundRect(265,y,750,42,8,i==upd_cursor?MakeColor(36,72,69):bg);
+                c.FillRoundRect(265,y,750,42,8,i==upd_cursor?highlight:bg);
                 text(c,282,y+28,fit(upd_entries[i],705,18),18,i==upd_cursor?accent:white);
             }
             text(c,273,574,tr("A  Selecionar/Abrir  ·  X  Automático  ·  B  Voltar","A  Select/Open  ·  X  Automatic  ·  B  Back"),17,accent);
@@ -2098,7 +2319,7 @@ void Menu::draw(Canvas& c){
             for(int i=first;i<std::min(first+6,total);++i){
                 int y=242+(i-first)*46;
                 std::string label=i==0?tr("Automático (recomendado)","Automatic (recommended)"):donors[i-1].name;
-                c.FillRoundRect(265,y,750,40,8,i==donor_cursor?MakeColor(36,72,69):bg);
+                c.FillRoundRect(265,y,750,40,8,i==donor_cursor?highlight:bg);
                 text(c,284,y+27,fit(label,705,19),19,i==donor_cursor?accent:white);
             }
             text(c,273,574,tr("A  Selecionar doador   ·   B  Voltar","A  Select donor   ·   B  Back"),18,accent);
@@ -2106,7 +2327,7 @@ void Menu::draw(Canvas& c){
             text(c,270,175,tr("Memória por jogo","Per-game memory"),28);text(c,270,210,fit(games[selected].title,730,18),18,muted);
             const char* labels[]={tr("Memória do jogo","Game memory"),tr("Reserva do carregador","Loader reservation")};
             for(int i=0;i<2;++i){int y=242+i*73;auto value=i==0?memory.game_mb:memory.loader_mb;std::string shown=value?std::to_string(value)+" MiB":tr("Automático","Automatic");
-                c.FillRoundRect(265,y,750,61,10,memory_cursor==i?MakeColor(36,72,69):bg);text(c,284,y+39,labels[i],22,memory_cursor==i?accent:white);text(c,782,y+39,shown,20,accent);}
+                c.FillRoundRect(265,y,750,61,10,memory_cursor==i?highlight:bg);text(c,284,y+39,labels[i],22,memory_cursor==i?accent:white);text(c,782,y+39,shown,20,accent);}
             std::string help=memory_cursor==0
                 ?tr("Limite informado ao jogo na abertura. Valores altos demais podem impedir o início. Automático mantém o padrão.","Memory limit reported to the game at launch. Values too high may prevent startup. Automatic keeps the default.")
                 :tr("Reserva inicial para módulos e leituras. Reservar demais reduz o espaço disponível ao jogo. Automático inicia com 1536 MiB e devolve o excedente.","Initial reservation for modules and reads. Reserving too much reduces space available to the game. Automatic starts with 1536 MiB and returns unused memory.");

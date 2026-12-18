@@ -63,11 +63,15 @@ void Menu::remember_play(bool rollback){
     auto key="played_"+appearance_id(games[selected]);
     if(rollback){
         if(!play_written)return;
-        if(old_play.empty())cfg.erase(key);else cfg[key]=old_play;
+        cfg=before_session;
         play_written=false;
         persist(std::move(cfg),true);
     }else{
-        old_play=cfg.count(key)?cfg.at(key):"";
+        before_session=appearance;
+        const auto id=appearance_id(games[selected]);
+        cfg["runs_"+id]=std::to_string(number(cfg,"runs_"+id)+1);
+        cfg["active_game"]=id;
+        cfg["active_time"]=std::to_string(std::time(nullptr));
         cfg[key]=cfg["sequence"]=std::to_string(number(appearance,"sequence")+1);
         play_written=persist(std::move(cfg),true);
     }
