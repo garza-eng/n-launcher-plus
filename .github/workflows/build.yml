@@ -210,7 +210,7 @@ jobs:
         shell: python
         run: |
           from pathlib import Path
-          import hashlib, struct
+          import hashlib, os, struct
           data = bytearray(Path("dist/n-launcher.nro").read_bytes())
           aset = struct.unpack_from("<I", data, 24)[0]
           if data[16:20] != b"NRO0" or data[aset:aset+4] != b"ASET":
@@ -226,7 +226,7 @@ jobs:
                              (start+512, 256, b"garza-eng / Original: davidkalil10")])
           for pos, length, value in fields:
               data[base+pos:base+pos+length] = value.ljust(length, b"\0")
-          out = Path("build/n-plus")
+          out = Path(os.environ["RUNNER_TEMP"]) / "n-plus"
           out.mkdir(parents=True, exist_ok=True)
           target = out / "n-launcher.nro"
           target.write_bytes(data)
@@ -244,5 +244,5 @@ jobs:
           name: n-launcher-plus-test
           if-no-files-found: error
           path: |
-            build/n-plus/n-launcher.nro
-            build/n-plus/SHA256SUMS.txt
+            ${{ runner.temp }}/n-plus/n-launcher.nro
+            ${{ runner.temp }}/n-plus/SHA256SUMS.txt
