@@ -25,6 +25,9 @@ public:
     void signal_error(){sound(Cue::Error);}
     void start();
     void startup_chime();
+    bool intro_active_now()const{return intro_active;}
+    void begin_intro(SwitchFrontend::Ui::Canvas&);
+    bool draw_intro(SwitchFrontend::Ui::Canvas&,bool skip);
     bool custom_ready=false;
     bool wants_custom()const{return startup==9;}
     struct Storage {std::uint64_t free_bytes{},total_bytes{};};
@@ -97,7 +100,10 @@ private:
     int last_focus=-1;
     bool last_tab=false;
     std::chrono::steady_clock::time_point focus_start{};
-    void draw_page(SwitchFrontend::Ui::Canvas&);
+    bool intro_active=false;
+    std::chrono::steady_clock::time_point intro_origin{};
+    void render_intro(SwitchFrontend::Ui::Canvas&,float);
+    void draw_page(SwitchFrontend::Ui::Canvas&,bool header=true);
     void visual_input(Keys);
     void load_wall();
     void close_session();

@@ -103,33 +103,14 @@ void status_icon(Canvas& c,int x,int y,bool puzzle,bool active){
         for(int i=0;i<StatusTiles::side;++i)
             {auto& dst=c.Data()[(y-13+j)*c.Width()+x-13+i];dst=blend_ui(dst,active?white:blend_ui(bg,white,115),tile[j][i]*4);}
 }
-// Cache 16 x 16 subpixel coverage once. Transparent pixels leave the cover intact.
+#include "plus_intro.inc"
 void favorite_star(Canvas& c,int cx,int cy){
-    struct Mask {
-        short coverage[32][32]{};
-        Mask(){
-            constexpr float p[][2]={{16,0.5f},{20.4f,10.2f},{31,11.6f},{23.2f,19},
-                {25.4f,29.6f},{16,24.3f},{6.6f,29.6f},{8.8f,19},{1,11.6f},{11.6f,10.2f}};
-            for(int sy=0;sy<512;++sy){
-                const float y=(sy+0.5f)/16;
-                for(int i=0,j=9;i<10;j=i++){
-                    if((p[i][1]>y)==(p[j][1]>y))continue;
-                    const float x=p[i][0]+(y-p[i][1])*(p[j][0]-p[i][0])/(p[j][1]-p[i][1]);
-                    const int end=int(x*16+0.5f);
-                    const int sign=p[i][1]>p[j][1]?1:-1;
-                    for(int col=0;col<32;++col)
-                        coverage[sy/16][col]+=sign*std::clamp(end-16*col,0,16);
-                }
-            }
-        }
-    };
-    static const Mask mask;
-    const auto gold=MakeColor(255,196,32);
-    for(int y=0;y<32;++y)for(int x=0;x<32;++x){
-        const auto alpha=mask.coverage[y][x];
-        if(!alpha)continue;
-        auto& dst=c.Data()[(cy-16+y)*c.Width()+cx-16+x];
-        dst=blend_ui(dst,gold,alpha);
+    static_assert(sizeof(star_rgba)==34*34*4);
+    for(int y=0;y<34;++y)for(int x=0;x<34;++x){
+        const auto* pixel=star_rgba+4*(y*34+x);
+        if(!pixel[3])continue;
+        auto& dst=c.Data()[(cy-17+y)*c.Width()+cx-17+x];
+        dst=blend_ui(dst,MakeColor(pixel[0],pixel[1],pixel[2]),(pixel[3]*256u+127)/255);
     }
 }
 void edit_symbol(Canvas& c,int x,int y,int type,u32 ink){
@@ -2034,7 +2015,100 @@ void Menu::draw_launch_clean(Canvas& c){
     const auto elapsed=std::chrono::steady_clock::now()-launch_origin;
     draw_launch_mark(c,int(std::min<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count(),2000000000)),false);
 }
-void Menu::draw_page(Canvas& c){
+// A single cached library frame keeps scanning, decoding and text layout
+// out of the timed section. Reuse the ordinary menu transition buffer.
+void Menu::begin_intro(Canvas& c){
+    if(speed==3||screen!=Screen::Library||working||launch_active)return;
+    use_palette();
+    try{
+        draw_page(c,false);
+        previous.assign(c.Data(),c.Data()+1280*720);
+    }catch(const std::bad_alloc&){previous.clear();return;}
+    intro_active=true;
+    intro_origin=std::chrono::steady_clock::now();
+}
+bool Menu::draw_intro(Canvas& c,bool skip){
+    if(!intro_active)return false;
+    const float t=std::chrono::duration<float>(std::chrono::steady_clock::now()-intro_origin).count();
+    if(skip||t>=1.5f||screen!=Screen::Library||working||launch_active){
+        intro_active=false;
+        previous.clear();
+        last_focus=-1;
+        return false;
+    }
+    render_intro(c,t);
+    return true;
+}
+void Menu::render_intro(Canvas& c,float t){
+    struct Art {
+        unsigned char alpha[336*336]{};
+        float falloff[1025]{};
+        Art(){
+            unsigned pos=0;
+            for(unsigned i=0;i<sizeof(intro_alpha_runs);i+=2){
+                std::fill_n(alpha+pos,intro_alpha_runs[i],intro_alpha_runs[i+1]);
+                pos+=intro_alpha_runs[i];
+            }
+            for(int i=0;i<=1024;++i)falloff[i]=std::exp(-i*i/65536.f);
+        }
+        float bell(float x)const{return falloff[std::min(1024,int(std::abs(x)*256))];}
+    };
+    static const Art art;
+    const auto smooth=[](float x){x=std::clamp(x,0.f,1.f);return x*x*(3-2*x);};
+    const auto weight=[](float a){return unsigned(256*std::clamp(a,0.f,1.f));};
+    const float fade=smooth(t/.305f),end=smooth((t-1.07f)/.43f);
+    const float z=smooth((t-.86f)/.60f);
+    const float side=56+(276+10*smooth(t/.65f))*(1-z)*(1-z);
+    const float cx=640-586*z,cy=360-326*z-370*z*(1-z);
+    const float pulse=art.bell((t-.765f)/.114f),sweep=(t-.306f)/.455f*1.48f-.77f;
+    const u32 navy=MakeColor(10,15,32);
+    c.Clear(navy);
+    const float glow=(1-end)*fade*(.55f+.19f*pulse);
+    if(glow>0){
+        u32 shades[65];
+        for(int i=0;i<=64;++i)shades[i]=blend_ui(navy,MakeColor(11,33,59),weight(glow*i/64));
+        for(int y=0;y<720;++y){
+            const float row=64*art.bell((y-360)/231.f);
+            for(int x=0;x<1280;++x)c.Data()[1280*y+x]=shades[int(row*art.bell((x-640)/302.f))];
+        }
+    }
+    if(end>0){
+        const unsigned w=weight(end);
+        for(int i=0;i<1280*720;++i)c.Data()[i]=blend_ui(c.Data()[i],previous[i],w);
+    }
+    const u32 ink=blend_ui(MakeColor(248,250,255),white,weight(end));
+    for(int y=std::max(0,int(cy-side/2));y<std::min(720,int(cy+side/2+1));++y){
+        const float v=(y+.5f-cy)/side;
+        for(int x=std::max(0,int(cx-side/2));x<std::min(1280,int(cx+side/2+1));++x){
+            const float u=(x+.5f-cx)/side;
+            if(std::abs(u)>.49f||std::abs(v)>.49f)continue;
+            auto& dst=c.Data()[1280*y+x];
+            u32 color=ink;
+            if(t<1.06f){
+                const float along=u-.89f*v-sweep,cross=u+.89f*v-.001f;
+                const float energy=art.bell(along/.165f);
+                const float shine=pulse*art.bell((u-.322f)/.081f)*art.bell((v+.32f)/.081f);
+                const float extent=std::abs(u-.89f*v);
+                const float line=energy*art.bell(cross/.006f)*smooth((.68f-extent)/.11f);
+                const float aura=energy*art.bell(cross/.097f)*smooth((.79f-extent)/.18f);
+                dst=blend_ui(dst,MakeColor(16,203,255),weight(fade*(.58f*aura+.86f*shine)));
+                dst=blend_ui(dst,MakeColor(147,255,255),weight(line*.98f));
+                color=blend_ui(ink,MakeColor(50,223,255),weight(.87f*art.bell(along/.084f)+shine*.52f));
+            }
+            const float sx=167.5f+336*u,sy=167.5f+336*v;
+            const int ix=int(sx),iy=int(sy);
+            const float dx=sx-ix,dy=sy-iy;
+            const auto* p=art.alpha+336*iy+ix;
+            float a=(1-dy)*((1-dx)*p[0]+dx*p[1])+dy*((1-dx)*p[336]+dx*p[337]);
+            if(side<140){
+                const int r=side<84?2:1;
+                a=(a+p[-336*r-r]+p[-336*r+r]+p[336*r-r]+p[336*r+r])*.2f;
+            }
+            if(a>0)dst=blend_ui(dst,color,weight(a*fade/255));
+        }
+    }
+}
+void Menu::draw_page(Canvas& c,bool header){
     ++frames;
     if(launch_active && working && screen==Screen::Message){
         const int ms=int(std::min<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-launch_origin).count(),2000000000));
@@ -2050,7 +2124,7 @@ void Menu::draw_page(Canvas& c){
     if(wall.empty())c.Clear(bg);
     else std::copy(wall.begin(),wall.end(),c.Data());
     const bool editing=screen==Screen::Edit||screen==Screen::Move;
-    draw_header_logo(c);
+    if(header)draw_header_logo(c);
     text(c,395,44,"ZL",17,muted);
     text(c,470,46,"Switch 1",23,switch1_tab?white:muted);
     text(c,660,46,"Switch 2",23,switch1_tab?muted:white);
@@ -2278,7 +2352,7 @@ void Menu::draw_page(Canvas& c){
             text(c,277,565,tr("Esq / Dir  Alterar      B  Voltar","Left / Right  Change      B  Back"),18,accent);
         }else if(screen==Screen::Settings){
             text(c,270,170,tr("Ajustes do aplicativo","App settings"),26);
-            text(c,594,168,"N Launcher+ 0.7.1  ·  garza-eng / davidkalil10",15,muted);
+            text(c,594,168,"N Launcher+ 0.7.2  ·  garza-eng / davidkalil10",15,muted);
             const char* s_labels[]={
                 tr("Verificar atualizações ao abrir","Check for updates on startup"),
                 tr("Idioma do menu / Language","Menu language / Idioma"),

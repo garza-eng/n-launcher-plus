@@ -356,6 +356,7 @@ int main(int argc,char** argv){
         menu.play=plus_audio::play;
         menu.audio_ready=plus_audio::open();
         menu.custom_ready=plus_audio::load_startup("sdmc:/switch/n-launcher/startup.wav");
+        menu.begin_intro(*canvas);
         menu.startup_chime();
     }
     catch(const std::exception& e){startup_error=true;menu.report("Dados preservados",std::string(e.what())+". Feche o aplicativo para organizar as pastas.");}
@@ -382,6 +383,7 @@ int main(int argc,char** argv){
         }
     };
     bool leave=false;
+    bool intro_pending=menu.intro_active_now();
     while(appletMainLoop()){
         plus_audio::pump();
         menu.audio_ready=plus_audio::available();
@@ -391,6 +393,14 @@ int main(int argc,char** argv){
         k.r3=(bits&HidNpadButton_StickR)!=0;
         k.l3=(bits&HidNpadButton_StickL)!=0;
         if(startup_error){if(k.b||k.plus)break;menu.draw(*canvas);if(!present(fb,*canvas))break;continue;}
+        if(menu.draw_intro(*canvas,bits!=0)){
+            if(!present(fb,*canvas))break;
+            continue;
+        }
+        // Consume the skip press so it cannot launch the selected title.
+        if(intro_pending&&bits)k=Keys{};
+        if(intro_pending)bits=0;
+        intro_pending=false;
         k.pad_left=bits&HidNpadButton_Left;
         k.pad_right=bits&HidNpadButton_Right;
         k.up=bits&HidNpadButton_AnyUp;k.down=bits&HidNpadButton_AnyDown;k.left=bits&HidNpadButton_AnyLeft;k.right=bits&HidNpadButton_AnyRight;
