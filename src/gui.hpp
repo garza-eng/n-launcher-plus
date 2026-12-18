@@ -4,6 +4,7 @@
 #include "nx2link/profile.hpp"
 #include "ui_views.h"
 #include <map>
+#include <chrono>
 
 namespace nlauncher {
 struct Keys {bool a{},b{},x{},y{},plus{},minus{},l{},r{},zr{},up{},down{},left{},right{},zl{},pad_left{},pad_right{},l3{};};
@@ -14,6 +15,7 @@ struct Request {Action action{};std::string path;std::string id;std::string titl
 class Menu {
 public:
     void start();
+    void start_launch_animation();
     Request update(Keys keys);
     void draw(SwitchFrontend::Ui::Canvas& canvas);
     void report(std::string title,std::string detail,bool busy=false,float fraction=-1);
@@ -48,6 +50,8 @@ private:
     SwitchFrontend::Ui::Image preview{};
     std::vector<std::string> cover_files;
     std::string draft;
+    std::size_t caret{};
+    unsigned blink_start{};
     bool persist(Flow::Settings);
     bool first_tab(const Flow::Game&)const;
     void sort_shelf(std::vector<Flow::Game>&)const;
@@ -78,6 +82,8 @@ private:
     std::string donor_reqs;
     std::uint64_t selected_donor{};
     nx2link::MemoryProfile memory{};std::string update_version;uint64_t update_size{};
+    bool launch_active{};
+    std::chrono::steady_clock::time_point launch_start{};
     bool working{},cancel{},automatic_updates{true},startup_check_pending{true},english{},beta_updates{},opt_sd_saves{true},opt_standin{true},opt_debug_log{},allow_exploit_donors{};unsigned opt_gpu_mb{};float progress{-1};
     std::string update_notice;
     std::size_t message_scroll{};unsigned frames{};
