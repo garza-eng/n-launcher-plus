@@ -40,6 +40,16 @@ private:
     void load_game_mods(const Flow::Game& g);
     void save_game_mods(const Flow::Game& g);
     void show_mods_help(const Flow::Game& g);
+    std::string display_title(const Flow::Game&)const;
+    void save_appearance(bool,const std::string&);
+    void open_covers();
+    void show_cover();
+    Flow::Settings appearance;
+    SwitchFrontend::Ui::Image preview{};
+    std::vector<std::string> cover_files;
+    std::string draft;
+    int letter{},cover_index{};
+    bool lower_case{};
     void scan();void folders();void save();
     void text(SwitchFrontend::Ui::Canvas&,int,int,std::string_view,int=20,SwitchFrontend::Ui::u32=0);
     std::string fit(std::string,int,int);
@@ -53,7 +63,7 @@ private:
     SwitchFrontend::Ui::Font font;
     std::string folder{Flow::kDefaultGames},picker{ "/" },title,detail;
     std::vector<std::string> dirs;
-    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Update,Restart,Settings} screen{Screen::Library};
+    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Update,Restart,Settings,Rename,Cover} screen{Screen::Library};
     int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},mods_cursor{},upd_cursor{},delete_cursor{},game_lang{};
     std::string upd_picker{"/"};
     std::vector<std::string> upd_entries;
