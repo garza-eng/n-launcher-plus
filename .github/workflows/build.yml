@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Publicar a versão atual da main após todos os testes'
+        description: 'Publish stable release (upstream only, ignored on forks)'
         required: false
         default: false
         type: boolean
@@ -55,7 +55,8 @@ jobs:
           python3 tools/build_gui.py --preview --compiler g++
   switch2:
     needs: host
-    if: github.event_name != 'pull_request'
+    # Fork test builds use the Linux job below. Leave upstream release credentials scoped to upstream.
+    if: github.event_name != 'pull_request' && github.repository == 'davidkalil10/n-launcher'
     runs-on: windows-2022
     permissions:
       contents: write
@@ -132,3 +133,47 @@ jobs:
             gh release edit $tag --draft=false --latest
             if($LASTEXITCODE -ne 0){throw 'Release remains a draft; publication failed'}
           }
+  fork-build:
+    name: Switch 2 test build (Linux)
+    needs: host
+    if: github.event_name != 'pull_request' && github.repository != 'davidkalil10/n-launcher'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build the ounce-devkit image from a fixed source revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/ounce-devkit"
+          rev=707bcc9f2ce4042bd34eff03b6d3f7eb2670aa2b
+          git init -q "$sdk"
+          git -C "$sdk" fetch --depth=1 https://github.com/ouncebrew/ounce-devkit.git "$rev"
+          git -C "$sdk" checkout --detach FETCH_HEAD
+          test "$(git -C "$sdk" rev-parse HEAD)" = "$rev"
+          docker build -t ounce-devkit:local "$sdk"
+      - name: Compile and verify the launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src ounce-devkit:local bash -euc '
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv
+            python3 -m venv /tmp/v
+            /tmp/v/bin/pip install -r requirements-build.txt
+            bash scripts/build-switch2.sh /opt/devkitpro /tmp/v/bin/python
+          '
+          cd dist
+          test -s n-launcher.nro
+          sha256sum --check SHA256SUMS.txt
+      - name: Upload test build without publishing a release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: n-launcher-plus-test
+          if-no-files-found: error
+          path: |
+            dist/n-launcher.nro
+            dist/SHA256SUMS.txt
