@@ -167,6 +167,18 @@ jobs:
           SH
           sed -i '/^FROM /a COPY mirror.sh /tmp/mirror.sh\nRUN sh /tmp/mirror.sh' "$sdk/Dockerfile"
           docker build -t ounce-devkit:local "$sdk"
+      - name: Use the N+ homebrew menu artwork
+        shell: python
+        run: |
+          from pathlib import Path
+          path = Path("tools/build_gui.py")
+          source = path.read_text(encoding="utf-8")
+          target = "icon.save(out/'icon.jpg',quality=95)"
+          if source.count(target) != 1:
+              raise SystemExit("Icon packaging code changed. Review tools/build_gui.py.")
+          source = source.replace(target, "(out/'icon.jpg').write_bytes((ROOT/'config/n-plus.jpg').read_bytes())")
+          compile(source, str(path), "exec")
+          path.write_text(source, encoding="utf-8")
       - name: Compile and verify the launcher
         shell: bash
         run: |
@@ -181,6 +193,19 @@ jobs:
           cd dist
           test -s n-launcher.nro
           sha256sum --check SHA256SUMS.txt
+      - name: Confirm the packaged NRO contains the exact N+ icon
+        shell: python
+        run: |
+          from pathlib import Path
+          nro = Path("dist/n-launcher.nro").read_bytes()
+          icon = Path("config/n-plus.jpg").read_bytes()
+          aset = int.from_bytes(nro[24:28], "little")
+          if nro[aset:aset+4] != b"ASET":
+              raise SystemExit("Missing NRO asset header")
+          start = aset + int.from_bytes(nro[aset+8:aset+16], "little")
+          length = int.from_bytes(nro[aset+16:aset+24], "little")
+          if not icon or nro[start:start+length] != icon:
+              raise SystemExit("Homebrew icon mismatch")
       - name: Upload test build without publishing a release
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
