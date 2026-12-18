@@ -206,11 +206,43 @@ jobs:
           length = int.from_bytes(nro[aset+16:aset+24], "little")
           if not icon or nro[start:start+length] != icon:
               raise SystemExit("Homebrew icon mismatch")
+      - name: Package and check N Launcher+ Homebrew Menu details
+        shell: python
+        run: |
+          from pathlib import Path
+          import hashlib, struct
+          data = bytearray(Path("dist/n-launcher.nro").read_bytes())
+          aset = struct.unpack_from("<I", data, 24)[0]
+          if data[16:20] != b"NRO0" or data[aset:aset+4] != b"ASET":
+              raise SystemExit("Invalid NRO")
+          icon_at, icon_size, offset, size = struct.unpack_from("<QQQQ", data, aset+8)
+          base = aset + offset
+          if offset < 56 or size < 0x3070 or base+size > len(data) or offset < icon_at+icon_size:
+              raise SystemExit("Missing or invalid NACP")
+          fields = [(0x3060, 16, b"0.5.0")]
+          for lang in range(16):
+              start = lang * 0x300
+              fields.extend([(start, 512, b"N Launcher+"),
+                             (start+512, 256, b"garza-eng / Original: davidkalil10")])
+          for pos, length, value in fields:
+              data[base+pos:base+pos+length] = value.ljust(length, b"\0")
+          out = Path("build/n-plus")
+          out.mkdir(parents=True, exist_ok=True)
+          target = out / "n-launcher.nro"
+          target.write_bytes(data)
+          check = target.read_bytes()
+          for pos, length, value in fields:
+              if check[base+pos:base+pos+length].split(b"\0",1)[0] != value:
+                  raise SystemExit("Homebrew Menu verification failed")
+          if check[aset+icon_at:aset+icon_at+icon_size] != Path("config/n-plus.jpg").read_bytes():
+              raise SystemExit("N+ icon changed")
+          digest = hashlib.sha256(check).hexdigest()
+          (out / "SHA256SUMS.txt").write_text(digest+"  n-launcher.nro\n")
       - name: Upload test build without publishing a release
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: n-launcher-plus-test
           if-no-files-found: error
           path: |
-            dist/n-launcher.nro
-            dist/SHA256SUMS.txt
+            build/n-plus/n-launcher.nro
+            build/n-plus/SHA256SUMS.txt

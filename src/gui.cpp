@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <ctime>
+#include <cmath>
 #include <cctype>
 #include <cstdio>
 #include <fstream>
@@ -38,6 +39,14 @@ EmbeddedCounts embedded_counts(const Flow::Game& g){
         if(label=="added content"||label=="added contents")counts.addons=n;
     }
     return counts;
+}
+bool has_nup_update_version(const Flow::Game& g){
+    if(g.format!="nup"||!g.error.empty())return false;
+    // A base display version alone cannot establish that a patch is present.
+    const auto& s=g.update_version;
+    const auto begin=s.find_first_not_of(" vV");
+    return begin!=std::string::npos && s.find_first_not_of("0123456789. ",begin)==std::string::npos
+        && s.find_first_of("123456789",begin)!=std::string::npos;
 }
 std::string file_version(const Flow::Game& g,const char* missing){
     return g.version.empty()?std::string(missing):g.version;
@@ -371,6 +380,8 @@ void Menu::open_covers(){
 }
 void Menu::save(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);cfg["games"]=folder;Flow::WriteSettings(Flow::kMenuCfg,cfg);}
 void Menu::scan(){
+    if(read_storage)storage=read_storage();
+    last_focus=-1;
     appearance=Flow::ReadSettings(custom_file);
     if(appearance.empty()&&!Flow::Exists(custom_file))
         appearance=Flow::ReadSettings(std::string(custom_file)+".bak");
@@ -1041,20 +1052,7 @@ Request Menu::update(Keys k){
 }
 // Full-screen preparation animation. Time is sampled, never waited on.
 namespace {
-void draw_launch_mark(Canvas& c,int ms){
-    const auto base=MakeColor(6,10,21);
-    const auto teal=MakeColor(51,232,218),coral=MakeColor(255,100,112);
-    const auto shell=MakeColor(235,242,252),glass=MakeColor(12,54,70);
-    c.Clear(base);
-    auto ramp=[](int time,int begin,int duration){
-        const float t=std::clamp(float(time-begin)/duration,0.f,1.f);
-        return t*t*(3.f-2.f*t);
-    };
-    const int y=329+int(15*(1-ramp(ms,0,180)))+int(4*(ramp(ms,340,48)-ramp(ms,388,90)));
-    // Center display and the user's split N+ monogram.
-    c.FillRoundRect(517,y-75,246,150,14,shell);
-    c.FillRoundRect(525,y-67,230,134,8,glass);
-    static constexpr unsigned char alpha[]={
+    static constexpr unsigned char logo_alpha[]={
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
@@ -1448,18 +1446,76 @@ void draw_launch_mark(Canvas& c,int ms){
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
     };
-    static_assert(sizeof(alpha)==112*112);
+
+void draw_header_logo(Canvas& c){
+    // Average the four source samples per pixel to retain the diagonal cuts.
+    for(int y=0;y<56;++y)for(int x=0;x<56;++x){
+        const auto* p=logo_alpha+224*y+2*x;
+        const int a=(p[0]+p[1]+p[112]+p[113]+2)/4;
+        if(a)c.Data()[(6+y)*c.Width()+26+x]=MakeColor(10+245*a/255,15+240*a/255,32+223*a/255);
+    }
+}
+void draw_launch_mark(Canvas& c,int ms){
+    const auto base=MakeColor(6,10,21);
+    const auto teal=MakeColor(51,232,218),coral=MakeColor(255,100,112);
+    const auto shell=MakeColor(235,242,252),glass=MakeColor(12,54,70);
+    c.Clear(base);
+    auto ramp=[](int time,int begin,int duration){
+        const float t=std::clamp(float(time-begin)/duration,0.f,1.f);
+        return t*t*(3.f-2.f*t);
+    };
+    const int y=329+int(15*(1-ramp(ms,0,230)))+int(4*(ramp(ms,515,65)-ramp(ms,580,105)));
+    // One symmetric quarter of the glow, sampled every two pixels.
+    // Precompute falloff once, then change just the palette during loading.
+    struct Halo {
+        unsigned char level[160][260];
+        Halo(){
+            for(int v=0;v<160;++v)for(int u=0;u<260;++u){
+                const float x=2.f*u,y=2.f*v;
+                const float dx=std::max(0.f,x-146),dy=std::max(0.f,y-41);
+                const float d=std::max(0.f,std::sqrt(dx*dx+dy*dy)-34);
+                const float k=.22f*std::exp(-d/10)+.46f*std::exp(-d/41)
+                              +.32f*std::exp(-x*x/73000-y*y/24300);
+                level[v][u]=static_cast<unsigned char>(255*k+.5f);
+            }
+        }
+    };
+    static const Halo halo;
+    const float breathe=.5f+.5f*std::cos(((ms%2350)-590)*6.2831853f/2350);
+    const float flash=ramp(ms,405,185)-ramp(ms,590,390);
+    const float strength=ramp(ms,30,480)*(.48f+.23f*breathe+.33f*flash);
+    u32 palette[256];
+    for(int i=0;i<256;++i){
+        const float a=i*strength/255;
+        palette[i]=MakeColor(6+int(86*a+.5f),10+int(185*a+.5f),21+int(234*a+.5f));
+    }
+    for(int v=0;v<160;++v){
+        auto* top=c.Data()+(y-2*v-1)*c.Width()+640;
+        auto* bottom=c.Data()+(y+2*v)*c.Width()+640;
+        for(int u=0;u<260;++u){
+            const auto col=palette[halo.level[v][u]];
+            const int i=u*2;
+            top[-i-2]=top[-i-1]=top[i]=top[i+1]=col;
+            bottom[-i-2]=bottom[-i-1]=bottom[i]=bottom[i+1]=col;
+        }
+        std::copy_n(top-520,1040,top-520+c.Width());
+        std::copy_n(bottom-520,1040,bottom-520+c.Width());
+    }
+    // Center display and the user's split N+ monogram.
+    c.FillRoundRect(517,y-75,246,150,14,shell);
+    c.FillRoundRect(525,y-67,230,134,8,glass);
+    static_assert(sizeof(logo_alpha)==112*112);
     const int reveal=int(112*ramp(ms,80,315));
     for(int j=0;j<112;++j)for(int i=0;i<reveal;++i){
-        const unsigned a=alpha[j*112+i];
+        const unsigned a=logo_alpha[j*112+i];
         if(a)c.Data()[(y+j-56)*c.Width()+584+i]=MakeColor(12+243*a/255,54+201*a/255,70+185*a/255);
     }
     for(int sign:{-1,1}){
-        const int start=sign<0?50:120;
-        const int impact=start+260;
-        const int offset=int(99*(1-ramp(ms,start,260))+5*(ramp(ms,impact,55)-ramp(ms,impact+55,90)));
+        const int start=sign<0?65:145;
+        const int impact=start+420;
+        const int offset=int(99*(1-ramp(ms,start,420))+5*(ramp(ms,impact,55)-ramp(ms,impact+55,90)));
         const int x=640+sign*(157+offset);
-        const int cy=y-sign*int(24*(1-ramp(ms,start,230)));
+        const int cy=y-sign*int(24*(1-ramp(ms,start,385)));
         const auto ink=sign<0?teal:coral;
         c.FillRoundRect(x-27,cy-75,54,150,26,ink);
         c.FillRect(sign<0?x:x-27,cy-75,27,150,ink);
@@ -1491,14 +1547,38 @@ void draw_launch_mark(Canvas& c,int ms){
 }
 void Menu::start_launch_animation(){
     launch_active=true;
-    launch_start=std::chrono::steady_clock::now();
+    launch_previous=std::chrono::steady_clock::now();
+    launch_elapsed={};
 }
 
+void Menu::launch_frame_presented(){
+    if(!launch_active || !working || screen!=Screen::Message)return;
+    using namespace std::chrono;
+    const auto now=steady_clock::now();
+    const auto delta=duration_cast<microseconds>(now-launch_previous);
+    launch_previous=now;
+    // A late framebuffer must not consume the whole slide in one jump.
+    launch_elapsed+=std::min(delta,microseconds(launch_elapsed<milliseconds(950)?25000:50000));
+}
+
+namespace {
+void storage_bar(Canvas& c,double fraction){
+    const auto color=fraction<.05?MakeColor(255,100,112):
+                     fraction<.15?MakeColor(255,187,74):accent;
+    const int used=std::clamp(int(100*(1-fraction)+.5),0,100);
+    c.FillRoundRect(919,693,100,7,3,line);
+    if(used)c.FillRoundRect(919,693,used,7,std::min(3,used/2),color);
+}
+int focus_border(int ms){
+    if(ms>=180)return 5;
+    const float p=std::max(0,ms)/180.f;
+    return 3+int(2*p+2.6f*std::sin(p*3.14159265f)+.5f);
+}
+}
 void Menu::draw(Canvas& c){
     ++frames;
     if(launch_active && working && screen==Screen::Message){
-        const auto elapsed=std::chrono::steady_clock::now()-launch_start;
-        const int ms=int(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()%3600000);
+        const int ms=int(std::min<long long>(launch_elapsed.count()/1000,2000000000));
         draw_launch_mark(c,ms);
         if(ms>1500 && progress>=0.f && progress<=1.f){
             c.FillRoundRect(490,528,300,4,2,line);
@@ -1510,7 +1590,7 @@ void Menu::draw(Canvas& c){
     }
     c.Clear(bg);
     const bool editing=screen==Screen::Edit||screen==Screen::Move;
-    text(c,32,46,"N Launcher Plus",29,white);
+    draw_header_logo(c);
     text(c,395,44,"ZL",17,muted);
     text(c,470,46,"Switch 1",23,switch1_tab?white:muted);
     text(c,660,46,"Switch 2",23,switch1_tab?muted:white);
@@ -1531,6 +1611,14 @@ void Menu::draw(Canvas& c){
         c.FillRoundRect(155,387,260,52,12,accent);text(c,174,421,tr("−  Escolher pasta","−  Choose folder"),22,bg);
     }else{
         const int cols=editing?4:columns,count=2*cols,side=editing?196:212;
+        const auto focus_now=std::chrono::steady_clock::now();
+        if(last_focus!=selected || last_tab!=switch1_tab){
+            last_focus=selected;
+            last_tab=switch1_tab;
+            focus_start=focus_now;
+        }
+        const auto elapsed_ms=std::chrono::duration_cast<std::chrono::milliseconds>(focus_now-focus_start).count();
+        const int ring=screen==Screen::Library?focus_border(int(std::min<long long>(180,elapsed_ms))):5;
         const int page=selected/count*count;
         text(c,editing?800:1178,119,std::to_string(1+page/count)+" / "+std::to_string((games.size()+count-1)/count),16,muted);
         for(int i=page;i<std::min(page+count,int(games.size()));++i){
@@ -1544,7 +1632,8 @@ void Menu::draw(Canvas& c){
                 const bool loaded=custom!=appearance.end()&&read_cover(custom->second,it->second);
                 if(!loaded&&!g.id.empty())Images::LoadFile(Flow::OnCard(std::string(Flow::kCache)+"/"+g.id+".jpg"),it->second,256);
             }
-            c.FillRoundRect(x-5,y-5,side+10,side+10,12,focus?MakeColor(54,237,243):line);
+            const int pad=focus?ring:5;
+            c.FillRoundRect(x-pad,y-pad,side+2*pad,side+2*pad,7+pad,focus?MakeColor(54,237,243):line);
             if(!it->second.Empty())image(c,it->second,x,y,side,side,8);
             else{
                 c.FillRect(x,y,side,side,panel);
@@ -1565,7 +1654,7 @@ void Menu::draw(Canvas& c){
                 if(entry.second){
                     const auto embedded=embedded_counts(g);
                     bool dlc=!g.dlc_paths.empty()||embedded.addons>0;
-                    bool upd=!g.update_path.empty()||embedded.updates>0;
+                    bool upd=!g.update_path.empty()||embedded.updates>0||has_nup_update_version(g);
                     // Read once per selection and never change settings while drawing.
                     if(g.format!="nup"&&!g.id.empty()){
                         auto cfg=Flow::ReadSettings(g.Folder()+"/game.cfg");
@@ -1627,17 +1716,25 @@ void Menu::draw(Canvas& c){
     if(!update_notice.empty())text(c,34,662,fit(update_notice,1210,15),15,muted);
     c.FillRect(32,671,1216,1,line);
     text(c,34,704,tr("A  Jogar","A  Play"),18,accent);
-    text(c,194,704,games.empty()?tr("X  Recarregar","X  Refresh"):tr("X  Editar jogo","X  Edit game"),18,white);
-    text(c,430,704,tr("Y  Opções","Y  Options"),18,white);
-    text(c,652,704,tr("−  Pasta","−  Folder"),18,muted);
-    text(c,843,704,tr("R  Atualizações","R  Updates"),18,muted);
-    text(c,1156,704,tr("+  Sair","+  Exit"),18,muted);
+    text(c,160,704,games.empty()?tr("X  Recarregar","X  Refresh"):tr("X  Editar jogo","X  Edit game"),18,white);
+    text(c,358,704,tr("Y  Opções","Y  Options"),18,white);
+    text(c,542,704,tr("−  Pasta","−  Folder"),18,muted);
+    text(c,715,704,tr("R  Atualizações","R  Updates"),18,muted);
+    if(storage.total_bytes){
+        storage_bar(c,double(storage.free_bytes)/double(storage.total_bytes));
+        char free_label[48]{};
+        const double gb=storage.free_bytes/1.0e9;
+        std::snprintf(free_label,sizeof free_label,gb<10?"%.1f GB":"%.0f GB",gb);
+        text(c,1031,703,fit(std::string(free_label)+tr(" livres"," free"),130,16),16,muted);
+    }else text(c,974,703,tr("SD indisponível","SD unavailable"),16,muted);
+    text(c,1170,704,tr("+  Sair","+  Exit"),18,muted);
     if(screen!=Screen::Library){
         c.FillRect(0,0,1280,720,MakeColor(0,0,0,185));
         if(screen==Screen::Options)c.FillRoundRect(238,65,805,590,22,panel);
         else c.FillRoundRect(238,126,805,476,22,panel);
         if(screen==Screen::Settings){
             text(c,270,170,tr("Ajustes do aplicativo","App settings"),26);
+            text(c,613,168,"N Launcher+ 0.5.0  ·  garza-eng / davidkalil10",15,muted);
             const char* s_labels[]={
                 tr("Verificar atualizações ao abrir","Check for updates on startup"),
                 tr("Idioma do menu / Language","Menu language / Idioma"),
@@ -1760,6 +1857,10 @@ void Menu::draw(Canvas& c){
                     return std::to_string(n)+tr(" no NUP"," in NUP");
                 };
                 update_text=label(counts.updates);
+                if(has_nup_update_version(g))update_text=g.update_version;
+                else if(!counts.updates && g.error.empty() && !g.update_path.empty())
+                    update_text=tr("Selecionado","Selected");
+                else if(!counts.updates && g.error.empty())update_text=tr("Não confirmada","Unconfirmed");
                 dlc_text=label(counts.addons);
             }else{
                 if(update_off)update_text=tr("Desativado","Disabled");
@@ -1915,7 +2016,7 @@ void Menu::draw(Canvas& c){
             int y=433;for(const auto& line:WrapLines(font,help,18,720)){text(c,273,y,line,18,muted);y+=28;}
             text(c,273,574,tr("Esq/Dir  Ajustar  ·  A  Salvar  ·  X  Auto  ·  B  Cancelar","Left/Right  Adjust  ·  A  Save  ·  X  Auto  ·  B  Cancel"),16,accent);
         }else if(screen==Screen::Update){
-            text(c,270,179,tr("Atualizar N Launcher","Update N Launcher"),28);text(c,273,238,std::string(tr("Versão atual: ","Current version: "))+NX2LINK_VERSION,22,muted);text(c,273,278,std::string(tr("Nova versão: ","New version: "))+update_version,24,accent);text(c,273,320,"Download: "+Flow::HumanSize(update_size),20,muted);
+            text(c,270,179,tr("Atualizar N Launcher","Update N Launcher"),28);text(c,273,238,std::string(tr("Versão base: ","Base version: "))+NX2LINK_VERSION,22,muted);text(c,273,278,std::string(tr("Nova versão: ","New version: "))+update_version,24,accent);text(c,273,320,"Download: "+Flow::HumanSize(update_size),20,muted);
             text(c,273,398,tr("O aplicativo será verificado antes da instalação.","The application will be verified before installation."),19);text(c,273,432,tr("Jogos, cache, perfis e saves serão mantidos.","Games, cache, profiles and saves will be preserved."),19,muted);text(c,273,574,tr("A  Baixar e atualizar   ·   B  Cancelar","A  Download and update   ·   B  Cancel"),18,accent);
         }else if(screen==Screen::Restart){
             text(c,270,180,tr("Atualização instalada","Update installed"),28);text(c,273,252,tr("Reabra o N Launcher para usar a nova versão.","Reopen N Launcher to use the new version."),22);text(c,273,300,tr("A versão anterior fica preservada até a confirmação.","The previous version is kept until confirmed."),18,muted);text(c,273,574,tr("A  Reabrir agora   ·   B  Voltar ao hbmenu","A  Reopen now   ·   B  Return to hbmenu"),18,accent);

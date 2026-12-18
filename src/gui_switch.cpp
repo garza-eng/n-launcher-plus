@@ -282,7 +282,7 @@ void work(void* arg){
     if(job.request.action==nlauncher::Action::Launch)nlauncher::launch_trace("worker.finished",job.success?"success":"failed");
     job.done.store(true);
 }
-bool present(Framebuffer& fb,SwitchFrontend::Ui::Canvas& c){
+bool present(Framebuffer& fb,SwitchFrontend::Ui::Canvas& c,nlauncher::Menu* menu=nullptr){
     u32 pitch=0;void* pixels=nullptr;
     const Result rc=nx2link::acquire_cpu_frame(fb,pitch,pixels,[&](u32 slot)->Result {
         auto* window=cpuwinGet(fb.win);
@@ -297,7 +297,9 @@ bool present(Framebuffer& fb,SwitchFrontend::Ui::Canvas& c){
     }
     auto* out=static_cast<u8*>(pixels);
     for(int y=0;y<c.Height();++y)std::memcpy(out+y*pitch,c.Data()+y*c.Width(),c.Width()*4);
-    framebufferEnd(&fb);return true;
+    framebufferEnd(&fb);
+    if(menu)menu->launch_frame_presented();
+    return true;
 }
 }
 int main(int argc,char** argv){
@@ -311,6 +313,14 @@ int main(int argc,char** argv){
         auto migration=nx2link::migrate_layout("sdmc:/",menu_path);menu_path=migration.executable;
         nx2link::confirm_update(std::filesystem::u8path(menu_path),NX2LINK_VERSION);
         if(lfs_in_place()){char rmsg[512]{};lfs_put_back(rmsg,sizeof rmsg);}
+        menu.read_storage=[]()->Menu::Storage{
+            auto* sd=fsdevGetDeviceFileSystem("sdmc");
+            s64 available=0,total=0;
+            if(!sd || R_FAILED(fsFsGetFreeSpace(sd,"/",&available)) ||
+               R_FAILED(fsFsGetTotalSpace(sd,"/",&total)) ||
+               total<=0 || available<0 || available>total)return {};
+            return {static_cast<std::uint64_t>(available),static_cast<std::uint64_t>(total)};
+        };
         menu.start();
     }
     catch(const std::exception& e){startup_error=true;menu.report("Dados preservados",std::string(e.what())+". Feche o aplicativo para organizar as pastas.");}
@@ -486,7 +496,7 @@ int main(int argc,char** argv){
                     menu.start_launch_animation();
             }
         }
-        menu.draw(*canvas);if(!present(fb,*canvas))break;
+        menu.draw(*canvas);if(!present(fb,*canvas,&menu))break;
     }
     // Do not release shared buffers while a native worker still owns them.
     if(job){job->cancel.store(true);threadWaitForExit(&job->thread);threadClose(&job->thread);}

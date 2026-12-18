@@ -4,6 +4,7 @@
 #include "nx2link/profile.hpp"
 #include "ui_views.h"
 #include <map>
+#include <cstdint>
 #include <chrono>
 
 namespace nlauncher {
@@ -15,7 +16,10 @@ struct Request {Action action{};std::string path;std::string id;std::string titl
 class Menu {
 public:
     void start();
+    struct Storage {std::uint64_t free_bytes{},total_bytes{};};
+    Storage (*read_storage)()=nullptr;
     void start_launch_animation();
+    void launch_frame_presented();
     Request update(Keys keys);
     void draw(SwitchFrontend::Ui::Canvas& canvas);
     void report(std::string title,std::string detail,bool busy=false,float fraction=-1);
@@ -60,6 +64,10 @@ private:
     int edit_row{},move_start{};
     int letter{},cover_index{};
     bool lower_case{};
+    Storage storage{};
+    int last_focus=-1;
+    bool last_tab=false;
+    std::chrono::steady_clock::time_point focus_start{};
     void scan();void folders();void save();
     void text(SwitchFrontend::Ui::Canvas&,int,int,std::string_view,int=20,SwitchFrontend::Ui::u32=0);
     std::string fit(std::string,int,int);
@@ -83,7 +91,8 @@ private:
     std::uint64_t selected_donor{};
     nx2link::MemoryProfile memory{};std::string update_version;uint64_t update_size{};
     bool launch_active{};
-    std::chrono::steady_clock::time_point launch_start{};
+    std::chrono::steady_clock::time_point launch_previous{};
+    std::chrono::microseconds launch_elapsed{};
     bool working{},cancel{},automatic_updates{true},startup_check_pending{true},english{},beta_updates{},opt_sd_saves{true},opt_standin{true},opt_debug_log{},allow_exploit_donors{};unsigned opt_gpu_mb{};float progress{-1};
     std::string update_notice;
     std::size_t message_scroll{};unsigned frames{};
