@@ -165,6 +165,15 @@ void Menu::scan(){
     }else if(library_filter==2){
         games.erase(std::remove_if(games.begin(),games.end(),[](const Flow::Game& g){return !g.is_switch1||!sw1_extracted(g);}),games.end());
     }
+    // Follow the same effective platform as the existing card badges.
+    if(initial_scan || (library_filter==2 && !switch1_tab)){
+        switch1_tab=library_filter==2 || (!games.empty() &&
+            std::all_of(games.begin(),games.end(),[](const Flow::Game& g){return g.is_switch1;}));
+        initial_scan=false;
+    }
+    games.erase(std::remove_if(games.begin(),games.end(),[this](const Flow::Game& g){
+        return g.is_switch1!=switch1_tab;
+    }),games.end());
     selected=std::min(selected,std::max(0,int(games.size())-1));
     icons.clear();
 }
@@ -651,6 +660,18 @@ Request Menu::update(Keys k){
     if(k.plus)return {Action::Exit,{}};
     if(k.r){update_notice.clear();return {Action::CheckUpdate,{},{}};}
     if(k.l){settings_cursor=0;screen=Screen::Settings;return {};}
+    if(k.zl){
+        if(library_filter==2){
+            auto cfg=Flow::ReadSettings(Flow::kMenuCfg);
+            cfg["library_filter"]="all";
+            if(!Flow::WriteSettings(Flow::kMenuCfg,cfg))return {};
+            library_filter=0;
+        }
+        switch1_tab=!switch1_tab;
+        std::swap(selected,other_selection);
+        scan();
+        return {};
+    }
     if(k.zr){
         library_filter=(library_filter+1)%3;
         auto cfg=Flow::ReadSettings(Flow::kMenuCfg);
@@ -702,16 +723,22 @@ void Menu::draw(Canvas& c){
     for(int dx:{0,12})for(int dy:{0,12})c.FillRoundRect(32+dx,144+dy,9,9,2,accent);
     text(c,28,687,"SD",16,muted);
     text(c,116,53,"N Launcher",29);text(c,116,80,tr("Sua biblioteca, direto no console.","Your library, right on the console."),16,muted);
-    c.FillRoundRect(1040,31,202,34,17,panel);text(c,1058,54,"SWITCH 2  /  " NX2LINK_VERSION,14,accent);
+    c.FillRoundRect(1040,31,202,34,17,panel);text(c,1058,54,"N Launcher  /  " NX2LINK_VERSION,14,accent);
     c.FillRect(115,101,1128,1,line);
     const char* filter_label=library_filter==1?tr("Pasta atual","Current folder"):library_filter==2?tr("Extraídos","Extracted"):tr("Todos","All");
-    text(c,116,139,tr("BIBLIOTECA","LIBRARY"),13,accent);
+    text(c,116,139,"ZL",15,muted);
+    for(int i=0;i<2;++i){
+        const bool active=switch1_tab==(i==0);
+        const int x=157+i*132;
+        c.FillRoundRect(x,111,122,39,12,active?accent:panel);
+        text(c,x+23,137,i==0?"Switch 1":"Switch 2",17,active?bg:white);
+    }
     text(c,620,139,std::string(tr("ZR  Filtro: ","ZR  Filter: "))+filter_label,14,library_filter?accent:muted);
     text(c,875,139,tr("L  Ajustes","L  Settings"),14,muted);
     text(c,1050,139,std::to_string(games.size())+tr(" jogos encontrados"," games found"),14,muted);
     if(games.empty()){
-        text(c,155,260,tr("Sua biblioteca começa aqui","Your library starts here"),36);
-        text(c,155,305,tr("Escolha a pasta onde estão seus jogos NUP.","Choose the folder containing your NUP games."),22,muted);
+        text(c,155,260,tr("Nenhum jogo nesta aba","No games in this tab"),36);
+        text(c,155,305,tr("ZL troca de aba. ZR muda o filtro.","Press ZL to switch tabs or ZR to change the filter."),22,muted);
         text(c,155,344,tr("Arquivos completos e pastas com partes 00, 01… são aceitos.","Single files and split folders (00, 01…) are supported."),18,muted);
         c.FillRoundRect(155,387,260,52,12,accent);text(c,174,421,tr("−  Escolher pasta","−  Choose folder"),22,bg);
     }else{

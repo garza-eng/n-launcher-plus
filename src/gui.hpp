@@ -6,7 +6,7 @@
 #include <map>
 
 namespace nlauncher {
-struct Keys {bool a{},b{},x{},y{},plus{},minus{},l{},r{},zr{},up{},down{},left{},right{};};
+struct Keys {bool a{},b{},x{},y{},plus{},minus{},l{},r{},zr{},up{},down{},left{},right{},zl{};};
 enum class Action {None, Launch, LaunchSw1, ListDonors, Inspect, Prepare, Probe, Logs, CheckUpdate, InstallUpdate, Restart, Exit};
 struct DonorEntry {std::uint64_t id{};std::string name;};
 struct ModEntry {std::string name;bool enabled{};};
@@ -44,6 +44,8 @@ private:
     void text(SwitchFrontend::Ui::Canvas&,int,int,std::string_view,int=20,SwitchFrontend::Ui::u32=0);
     std::string fit(std::string,int,int);
     std::vector<std::string> message_lines();
+    bool switch1_tab=false, initial_scan=true;
+    int other_selection=0;
     std::vector<Flow::Game> games;
     std::map<std::string,SwitchFrontend::Ui::Image> icons;
     SwitchFrontend::Ui::Font font;
