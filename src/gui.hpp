@@ -6,7 +6,7 @@
 #include <map>
 
 namespace nlauncher {
-struct Keys {bool a{},b{},x{},y{},plus{},minus{},l{},r{},zr{},up{},down{},left{},right{},zl{},pad_left{},pad_right{};};
+struct Keys {bool a{},b{},x{},y{},plus{},minus{},l{},r{},zr{},up{},down{},left{},right{},zl{},pad_left{},pad_right{},l3{};};
 enum class Action {None, Launch, LaunchSw1, ListDonors, Inspect, Prepare, Probe, Logs, CheckUpdate, InstallUpdate, Restart, Exit};
 struct DonorEntry {std::uint64_t id{};std::string name;};
 struct ModEntry {std::string name;bool enabled{};};
@@ -48,6 +48,12 @@ private:
     SwitchFrontend::Ui::Image preview{};
     std::vector<std::string> cover_files;
     std::string draft;
+    bool persist(Flow::Settings);
+    bool first_tab(const Flow::Game&)const;
+    void sort_shelf(std::vector<Flow::Game>&)const;
+    void relocate(int);
+    bool from_edit{};
+    int edit_row{},move_start{};
     int letter{},cover_index{};
     bool lower_case{};
     void scan();void folders();void save();
@@ -63,7 +69,7 @@ private:
     SwitchFrontend::Ui::Font font;
     std::string folder{Flow::kDefaultGames},picker{ "/" },title,detail;
     std::vector<std::string> dirs;
-    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Update,Restart,Settings,Rename,Cover} screen{Screen::Library};
+    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Update,Restart,Settings,Rename,Cover,Edit,Move} screen{Screen::Library};
     int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},mods_cursor{},upd_cursor{},delete_cursor{},game_lang{};
     std::string upd_picker{"/"};
     std::vector<std::string> upd_entries;

@@ -5,6 +5,8 @@
 #include "nx2link/sw1_container.hpp"
 #include "nx2link/version.hpp"
 #include <algorithm>
+#include <cstdlib>
+#include <ctime>
 #include <cctype>
 #include <cstdio>
 #include <fstream>
@@ -15,7 +17,7 @@
 namespace nlauncher {
 using namespace SwitchFrontend::Ui;
 namespace {
-const u32 bg=MakeColor(12,17,25),panel=MakeColor(22,29,40),line=MakeColor(43,54,70);
+const u32 bg=MakeColor(10,15,32),panel=MakeColor(29,37,57),line=MakeColor(43,54,70);
 const u32 white=MakeColor(238,244,250),muted=MakeColor(144,162,184),accent=MakeColor(80,226,184);
 constexpr int columns=5;
 // Rasterize once at 208 x 208 samples, then reuse the 26 x 26 tiles.
@@ -42,8 +44,8 @@ struct StatusTiles {
             for(int v=0;v<8;++v)for(int u=0;u<8;++u)
                 hits+=inside(type!=0,i-13+(u+.5)/8,j-13+(v+.5)/8);
             const auto mix=[hits](int base,int ink){return (base*(64-hits)+ink*hits+32)/64;};
-            pixels[type][0][j][i]=MakeColor(mix(12,112),mix(17,125),mix(25,141));
-            pixels[type][1][j][i]=MakeColor(mix(12,255),mix(17,255),mix(25,255));
+            pixels[type][0][j][i]=MakeColor(mix(10,112),mix(15,125),mix(32,141));
+            pixels[type][1][j][i]=MakeColor(mix(10,255),mix(15,255),mix(32,255));
         }
     }
 };
@@ -54,10 +56,39 @@ void status_icon(Canvas& c,int x,int y,bool puzzle,bool active){
         for(int i=0;i<StatusTiles::side;++i)
             c.Data()[(y-13+j)*c.Width()+x-13+i]=tile[j][i];
 }
-void image(Canvas& c,const Image& i,int x,int y,int w,int h){
+void edit_symbol(Canvas& c,int x,int y,int type,u32 ink){
+    auto stroke=[&](int a,int b,int d,int e){
+        const int n=std::max(std::abs(d-a),std::abs(e-b));
+        for(int i=0;i<=n;++i)c.FillRect(x+a+(d-a)*i/n,y+b+(e-b)*i/n,2,2,ink);
+    };
+    if(type==0){
+        stroke(-10,10,-8,4);stroke(-8,4,5,-9);stroke(5,-9,9,-5);
+        stroke(9,-5,-4,8);stroke(-4,8,-10,10);stroke(2,-6,6,-2);
+    }else if(type==1||type==4){
+        stroke(-11,-9,10,-9);stroke(-11,-9,-11,9);stroke(-11,9,10,9);stroke(10,-9,10,9);
+        if(type==1){
+            stroke(-10,6,-4,0);stroke(-4,0,0,4);stroke(0,4,5,-1);stroke(5,-1,9,3);
+            c.FillRoundRect(x-7,y-6,4,4,2,ink);
+        }else{stroke(-6,0,6,0);stroke(2,-4,6,0);stroke(2,4,6,0);}
+    }else if(type==2){
+        for(int d:{-1,1})for(int i:{-1,1}){
+            stroke(0,0,d*10,0);stroke(0,0,0,d*10);
+            stroke(d*10,0,d*6,i*4);stroke(0,d*10,i*4,d*6);
+        }
+    }else{
+        constexpr int pts[][2]={{0,-11},{3,-4},{11,-3},{5,2},{7,10},{0,6},{-7,10},{-5,2},{-11,-3},{-3,-4},{0,-11}};
+        for(int i=0;i<10;++i)stroke(pts[i][0],pts[i][1],pts[i+1][0],pts[i+1][1]);
+    }
+}
+void image(Canvas& c,const Image& i,int x,int y,int w,int h,int radius=0){
     if(i.Empty())return;
-    for(int dy=0;dy<h;++dy)for(int dx=0;dx<w;++dx)
-        c.Data()[(y+dy)*c.Width()+x+dx]=i.px[(dy*i.h/h)*i.w+dx*i.w/w];
+    for(int dy=0;dy<h;++dy){
+        const int d=std::max(0,radius-1-std::min(dy,h-1-dy));
+        int inset=0;
+        while(inset<radius && (radius-inset)*(radius-inset)+d*d>radius*radius)++inset;
+        for(int dx=inset;dx<w-inset;++dx)
+            c.Data()[(y+dy)*c.Width()+x+dx]=i.px[(dy*i.h/h)*i.w+dx*i.w/w];
+    }
 }
 Flow::Settings game_settings(const Flow::Game& game){
     auto path=game.Folder()+"/game.cfg";auto file=std::filesystem::u8path(Flow::OnCard(path));auto backup=file;backup+=".profile-backup";
@@ -206,7 +237,7 @@ bool cover_name(const std::string& name){
     if(pos==std::string::npos)return false;
     auto ext=name.substr(pos);
     for(char& ch:ext)ch=static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    return ext==".jpg"||ext==".jpeg";
+    return ext==".jpg"||ext==".jpeg"||ext==".png";
 }
 bool read_cover(const std::string& name,Image& out){
     out=Image{};
@@ -229,9 +260,15 @@ std::string Menu::display_title(const Flow::Game& g)const{
 void Menu::save_appearance(bool cover,const std::string& value){
     const auto& g=games[selected];
     const std::string key=std::string(cover?"cover_":"name_")+appearance_id(g);
+    auto changed=appearance;
+    if(value.empty())changed.erase(key);else changed[key]=value;
+    if(!persist(std::move(changed)))return;
+    if(cover)icons.erase(g.id.empty()?g.path:g.id);
+    preview=Image{};
+    screen=from_edit?Screen::Edit:Screen::Options;
+}
+bool Menu::persist(Flow::Settings changed){
     try{
-        auto changed=appearance;
-        if(value.empty())changed.erase(key);else changed[key]=value;
         changed["schema"]="1";
         namespace fs=std::filesystem;
         const auto file=fs::u8path(Flow::OnCard(custom_file));
@@ -248,12 +285,30 @@ void Menu::save_appearance(bool cover,const std::string& value){
         try{fs::rename(stage,file);}
         catch(...){if(fs::exists(backup))fs::rename(backup,file);throw;}
         appearance.swap(changed);
-        if(cover)icons.erase(g.id.empty()?g.path:g.id);
-        preview=Image{};
-        screen=Screen::Options;
+        return true;
     }catch(const std::exception& e){
         report(tr("Não foi possível salvar","Could not save"),e.what());
+        return false;
     }
+}
+// Library-only classifications never modify the format or launch mode.
+bool Menu::first_tab(const Flow::Game& g)const{
+    const auto it=appearance.find("tab_"+appearance_id(g));
+    return it==appearance.end()?g.is_switch1:it->second=="1";
+}
+void Menu::sort_shelf(std::vector<Flow::Game>& shelf)const{
+    auto rank=[this](const Flow::Game& g){
+        const auto it=appearance.find("rank_"+appearance_id(g));
+        return it==appearance.end()?~0ul:std::strtoul(it->second.c_str(),nullptr,10);
+    };
+    std::stable_sort(shelf.begin(),shelf.end(),[&](const auto& a,const auto& b){return rank(a)<rank(b);});
+}
+void Menu::relocate(int to){
+    if(to<0||to>=int(games.size())||to==selected)return;
+    auto b=games.begin();
+    if(to<selected)std::rotate(b+to,b+selected,b+selected+1);
+    else std::rotate(b+selected,b+selected+1,b+to+1);
+    selected=to;
 }
 void Menu::show_cover(){
     preview=Image{};
@@ -291,7 +346,7 @@ void Menu::scan(){
     }
     if(initial_scan){
         switch1_tab=!games.empty() && std::all_of(games.begin(),games.end(),
-            [](const Flow::Game& g){return g.is_switch1;});
+            [this](const Flow::Game& g){return first_tab(g);});
         initial_scan=false;
     }
     other_games.clear();
@@ -299,13 +354,14 @@ void Menu::scan(){
     badge_flags.clear();
     auto dest=games.begin();
     for(auto it=games.begin();it!=games.end();++it){
-        if(it->is_switch1!=switch1_tab)other_games.push_back(std::move(*it));
+        if(first_tab(*it)!=switch1_tab)other_games.push_back(std::move(*it));
         else{
             if(dest!=it)*dest=std::move(*it);
             ++dest;
         }
     }
     games.erase(dest,games.end());
+    sort_shelf(games);sort_shelf(other_games);
     selected=std::min(selected,std::max(0,int(games.size())-1));
     icons.clear();
 }
@@ -479,8 +535,58 @@ bool Menu::begin_startup_check(Action requested,bool operation_active){
 void Menu::finish_auto_check(bool failed,bool canceled){working=false;cancel=false;screen=Screen::Library;update_notice=failed&&!canceled?tr("Não foi possível verificar atualizações. R permite tentar novamente.","Could not check for updates. Press R to try again."):"";}
 Request Menu::update(Keys k){
     if(working){if(k.b)cancel=true;return {};}
+    if(screen==Screen::Edit){
+        if(k.b){screen=Screen::Library;return {};}
+        if(k.x){screen=Screen::Library;scan();return {};}
+        if(k.up)edit_row=(edit_row+4)%5;
+        if(k.down)edit_row=(edit_row+1)%5;
+        if(!k.a)return {};
+        const auto& g=games[selected];
+        if(edit_row==0){
+            draft=display_title(g);letter=0;lower_case=false;screen=Screen::Rename;
+        }else if(edit_row==1)open_covers();
+        else if(edit_row==2){move_start=selected;screen=Screen::Move;}
+        else{
+            auto changed=appearance;
+            const auto id=appearance_id(g);
+            if(edit_row==3){
+                const auto key="fav_"+id;
+                if(changed.count(key))changed.erase(key);else changed[key]="1";
+                persist(std::move(changed));
+            }else{
+                if(g.is_switch1!=switch1_tab)changed.erase("tab_"+id);
+                else changed["tab_"+id]=switch1_tab?"2":"1";
+                changed.erase("rank_"+id);
+                if(persist(std::move(changed))){
+                    screen=Screen::Library;
+                    switch1_tab=!switch1_tab;
+                    other_selection=selected;
+                    scan();
+                    for(int i=0;i<int(games.size());++i)
+                        if(appearance_id(games[i])==id){selected=i;break;}
+                }
+            }
+        }
+        return {};
+    }
+    if(screen==Screen::Move){
+        if(k.b){relocate(move_start);screen=Screen::Edit;return {};}
+        if(k.a){
+            auto changed=appearance;
+            for(int i=0;i<int(games.size());++i)
+                changed["rank_"+appearance_id(games[i])]=std::to_string(i);
+            if(persist(std::move(changed)))screen=Screen::Edit;
+            else relocate(move_start);
+            return {};
+        }
+        if(k.left)relocate(selected-1);
+        if(k.right)relocate(selected+1);
+        if(k.up)relocate(std::max(0,selected-4));
+        if(k.down)relocate(std::min(int(games.size())-1,selected+4));
+        return {};
+    }
     if(screen==Screen::Rename){
-        if(k.b){screen=Screen::Options;return {};}
+        if(k.x){screen=from_edit?Screen::Edit:Screen::Options;return {};}
         if(k.plus){
             auto first=draft.find_first_not_of(" ");
             save_appearance(false,first==std::string::npos?std::string{}:draft.substr(first,draft.find_last_not_of(" ")-first+1));
@@ -490,9 +596,9 @@ Request Menu::update(Keys k){
         if(k.right)letter=(letter+1)%50;
         if(k.up)letter=(letter+40)%50;
         if(k.down)letter=(letter+10)%50;
-        if(k.l)lower_case=!lower_case;
+        if(k.l3)lower_case=!lower_case;
         if(k.minus)draft.clear();
-        if(k.x&&!draft.empty()){
+        if(k.b&&!draft.empty()){
             auto i=draft.size()-1;
             while(i>0&&(static_cast<unsigned char>(draft[i])&0xc0)==0x80)--i;
             draft.resize(i);
@@ -504,7 +610,7 @@ Request Menu::update(Keys k){
         return {};
     }
     if(screen==Screen::Cover){
-        if(k.b){preview=Image{};screen=Screen::Options;return {};}
+        if(k.b){preview=Image{};screen=from_edit?Screen::Edit:Screen::Options;return {};}
         if(k.x){open_covers();return {};}
         const int old=cover_index;
         const int last=static_cast<int>(cover_files.size());
@@ -848,14 +954,18 @@ Request Menu::update(Keys k){
         return {};
     }
     if(k.minus){picker=Flow::IsFolder(folder)?folder:"/";folders();screen=Screen::Picker;return {};}
-    if(k.x){scan();return {};}
+    if(k.x){
+        if(games.empty())scan();
+        else{edit_row=0;from_edit=true;screen=Screen::Edit;}
+        return {};
+    }
     if(games.empty())return {};
     if(k.right&&selected+1<int(games.size()))++selected;
     if(k.left&&selected>0)--selected;
     if(k.down)selected=std::min(selected+columns,int(games.size())-1);
     if(k.up)selected=std::max(0,selected-columns);
     if(k.y){
-        badge_flags.clear();
+        from_edit=false;badge_flags.clear();
         screen=Screen::Options;cursor=0;
         const auto& g=games[selected];
         load_game_mods(g);
@@ -886,34 +996,33 @@ Request Menu::update(Keys k){
 void Menu::draw(Canvas& c){
     ++frames;
     c.Clear(bg);
-    c.FillRect(0,0,86,720,MakeColor(16,23,32));
-    c.FillRoundRect(19,27,48,48,14,accent);text(c,32,61,"N",32,bg);
-    c.FillRoundRect(20,132,47,47,12,MakeColor(36,72,69));
-    for(int dx:{0,12})for(int dy:{0,12})c.FillRoundRect(32+dx,144+dy,9,9,2,accent);
-    text(c,28,687,"SD",16,muted);
-    text(c,116,53,"N Launcher Plus",29);text(c,116,80,tr("Sua biblioteca, direto no console.","Your library, right on the console."),16,muted);
-    c.FillRoundRect(1040,31,202,34,17,panel);text(c,1058,54,"N Launcher  /  " NX2LINK_VERSION,14,accent);
-    c.FillRect(115,101,1128,1,line);
-    for(int i=0;i<2;++i){
-        const bool active=switch1_tab==(i==0);
-        const int x=116+i*178;
-        c.FillRoundRect(x,110,166,38,12,active?accent:panel);
-        text(c,x+17,135,i==0?"ZL   Switch 1":"ZR   Switch 2",17,active?bg:white);
+    const bool editing=screen==Screen::Edit||screen==Screen::Move;
+    text(c,32,46,"N Launcher Plus",29,white);
+    text(c,395,44,"ZL",17,muted);
+    text(c,470,46,"Switch 1",23,switch1_tab?white:muted);
+    text(c,660,46,"Switch 2",23,switch1_tab?muted:white);
+    text(c,823,44,"ZR",17,muted);
+    c.FillRoundRect(switch1_tab?466:656,56,103,6,3,MakeColor(252,96,98));
+    const std::time_t now=std::time(nullptr);
+    if(const auto* clock_time=std::localtime(&now)){
+        char buf[24]{};
+        if(std::strftime(buf,sizeof buf,"%H:%M",clock_time))text(c,1170,46,buf,22,white);
     }
-    text(c,875,139,tr("L  Ajustes","L  Settings"),14,muted);
-    text(c,1050,139,std::to_string(games.size())+tr(" jogos encontrados"," games found"),14,muted);
+    text(c,32,121,switch1_tab?"Switch 1":"Switch 2",37,white);
+    text(c,217,119,std::to_string(games.size())+tr(" jogos"," games"),21,muted);
+    if(!editing)text(c,962,119,tr("L  Ajustes","L  Settings"),16,muted);
     if(games.empty()){
         text(c,155,260,tr("Nenhum jogo nesta aba","No games in this tab"),36);
         text(c,155,305,tr("ZL para Switch 1, ZR para Switch 2.","Press ZL for Switch 1 or ZR for Switch 2."),22,muted);
         text(c,155,344,tr("Arquivos completos e pastas com partes 00, 01… são aceitos.","Single files and split folders (00, 01…) are supported."),18,muted);
         c.FillRoundRect(155,387,260,52,12,accent);text(c,174,421,tr("−  Escolher pasta","−  Choose folder"),22,bg);
     }else{
-        constexpr int count=2*columns, side=176;
+        const int cols=editing?4:columns,count=2*cols,side=editing?196:212;
         const int page=selected/count*count;
-        text(c,522,135,std::to_string(1+page/count)+" / "+std::to_string((games.size()+count-1)/count),16,muted);
+        text(c,editing?800:1178,119,std::to_string(1+page/count)+" / "+std::to_string((games.size()+count-1)/count),16,muted);
         for(int i=page;i<std::min(page+count,int(games.size()));++i){
             const auto& g=games[i];
-            const int x=135+(i-page)%columns*228,y=161+(i-page)/columns*216;
+            const int x=(editing?32:38)+(i-page)%cols*(editing?218:248),y=143+(i-page)/cols*(editing?249:250);
             const bool focus=i==selected;
             const std::string key=g.id.empty()?g.path:g.id;
             auto [it,added]=icons.try_emplace(key);
@@ -923,16 +1032,20 @@ void Menu::draw(Canvas& c){
                 if(!loaded&&!g.id.empty())Images::LoadFile(Flow::OnCard(std::string(Flow::kCache)+"/"+g.id+".jpg"),it->second,256);
             }
             c.FillRoundRect(x-5,y-5,side+10,side+10,12,focus?MakeColor(54,237,243):line);
-            if(!it->second.Empty())image(c,it->second,x,y,side,side);
+            if(!it->second.Empty())image(c,it->second,x,y,side,side,8);
             else{
                 c.FillRect(x,y,side,side,panel);
-                text(c,x+53,y+103,"N+",43,accent);
+                text(c,x+side/2-31,y+side/2+15,"N+",43,accent);
             }
             if(!g.error.empty()){
                 c.FillRoundRect(x+6,y+6,30,30,10,MakeColor(255,171,123));
                 text(c,x+18,y+28,"!",20,bg);
             }
-            text(c,x,y+27+side,fit(display_title(g),focus?116:side,17),17,focus?white:muted);
+            if(appearance.count("fav_"+appearance_id(g))){
+                c.FillRoundRect(x+side-34,y+5,29,29,10,bg);
+                edit_symbol(c,x+side-20,y+19,3,MakeColor(255,205,65));
+            }
+            text(c,x,y+27+side,fit(display_title(g),focus&&!editing?side-61:side,18),18,focus?white:muted);
             if(focus && screen==Screen::Library){
                 const auto id=g.path+"|"+g.id;
                 auto entry=badge_flags.try_emplace(id,0u);
@@ -955,8 +1068,8 @@ void Menu::draw(Canvas& c){
                     }
                     entry.first->second=(dlc?1u:0u)|(upd?2u:0u);
                 }
-                status_icon(c,x+132,y+side+20,true,(entry.first->second&1u)!=0);
-                status_icon(c,x+163,y+side+20,false,(entry.first->second&2u)!=0);
+                status_icon(c,x+side-44,y+side+20,true,(entry.first->second&1u)!=0);
+                status_icon(c,x+side-13,y+side+20,false,(entry.first->second&2u)!=0);
             }
         }
         // Evict only off-page artwork, never the page being drawn.
@@ -970,10 +1083,40 @@ void Menu::draw(Canvas& c){
             else it=icons.erase(it);
         }
     }
-    if(!update_notice.empty())text(c,116,607,fit(update_notice,1125,16),16,muted);
-    c.FillRoundRect(116,620,1125,37,9,panel);text(c,132,644,fit(folder,1080,15),15,muted);
-    text(c,117,692,tr("A  Jogar","A  Play"),19,accent);text(c,258,692,tr("Y  Opções","Y  Options"),18);text(c,430,692,tr("X  Recarregar","X  Refresh"),18,muted);
-    text(c,641,692,tr("−  Pasta","−  Folder"),18,muted);text(c,813,692,tr("R  Atualizações","R  Updates"),18,muted);text(c,1123,692,tr("+  Sair","+  Exit"),18,muted);
+    if(editing){
+        const auto& g=games[selected];
+        const bool fav=appearance.count("fav_"+appearance_id(g))!=0;
+        c.FillRoundRect(906,89,354,536,23,panel);
+        text(c,930,144,tr("Editar jogo","Edit game"),32,white);
+        text(c,930,186,fit(display_title(g),304,21),21,muted);
+        c.FillRect(930,209,306,2,MakeColor(101,114,137));
+        const char* rows[]={tr("Renomear","Rename"),tr("Alterar capa","Change thumbnail"),
+            tr("Mover jogo","Move game"),
+            fav?tr("Remover dos favoritos","Remove favorite"):tr("Favoritar","Add to favorites"),
+            switch1_tab?tr("Mover para Switch 2","Move to Switch 2"):tr("Mover para Switch 1","Move to Switch 1")};
+        for(int i=0;i<5;++i){
+            const int y=224+59*i;
+            const auto ink=edit_row==i?bg:white;
+            if(i==edit_row)c.FillRoundRect(918,y,330,53,12,accent);
+            edit_symbol(c,946,y+26,i,ink);
+            text(c,974,y+34,fit(rows[i],260,20),20,ink);
+        }
+        c.FillRect(930,531,305,1,line);
+        if(screen==Screen::Move){
+            text(c,930,570,tr("Direcional para mover","D-pad to move"),17,accent);
+            text(c,930,600,std::to_string(selected+1)+" / "+std::to_string(games.size()),16,muted);
+        }else text(c,930,583,tr("X  Recarregar biblioteca","X  Refresh library"),17,muted);
+        text(c,930,691,screen==Screen::Move?tr("B  Cancelar     A  Salvar","B  Cancel     A  Save"):tr("B  Voltar     A  Selecionar","B  Back     A  Select"),20,white);
+        return;
+    }
+    if(!update_notice.empty())text(c,34,662,fit(update_notice,1210,15),15,muted);
+    c.FillRect(32,671,1216,1,line);
+    text(c,34,704,tr("A  Jogar","A  Play"),18,accent);
+    text(c,194,704,games.empty()?tr("X  Recarregar","X  Refresh"):tr("X  Editar jogo","X  Edit game"),18,white);
+    text(c,430,704,tr("Y  Opções","Y  Options"),18,white);
+    text(c,652,704,tr("−  Pasta","−  Folder"),18,muted);
+    text(c,843,704,tr("R  Atualizações","R  Updates"),18,muted);
+    text(c,1156,704,tr("+  Sair","+  Exit"),18,muted);
     if(screen!=Screen::Library){
         c.FillRect(0,0,1280,720,MakeColor(0,0,0,185));
         if(screen==Screen::Options)c.FillRoundRect(238,65,805,590,22,panel);
@@ -1025,7 +1168,7 @@ void Menu::draw(Canvas& c){
             text(c,274,574,tr("A  Abrir   ·   B  Voltar   ·   Y  Usar esta pasta","A  Open   ·   B  Back   ·   Y  Use this folder"),18,accent);
         }else if(screen==Screen::Rename){
             text(c,266,172,tr("Renomear jogo","Rename title"),26);
-            text(c,782,170,tr("B  Cancelar","B  Cancel"),17,muted);
+            text(c,782,170,tr("X  Cancelar","X  Cancel"),17,muted);
             c.FillRoundRect(265,189,750,54,10,bg);
             auto visible=draft;
             while(!visible.empty()&&font.Measure(visible,22)>688){
@@ -1042,7 +1185,7 @@ void Menu::draw(Canvas& c){
                 const std::string ch(1,chars[i]);
                 text(c,x+(68-int(font.Measure(ch,21)))/2,y+28,ch,21,i==letter?bg:white);
             }
-            text(c,270,530,tr("A  Digitar     Y  Espaço     X  Apagar     L  Aa","A  Type     Y  Space     X  Backspace     L  Aa"),18,white);
+            text(c,270,530,tr("A  Digitar     Y  Espaço     B  Apagar     L3  Aa","A  Type     Y  Space     B  Backspace     L3  Aa"),18,white);
             text(c,270,571,tr("−  Limpar     +  Salvar","−  Clear     +  Save"),19,accent);
         }else if(screen==Screen::Cover){
             text(c,266,170,tr("Alterar capa","Change cover"),26);
@@ -1056,8 +1199,8 @@ void Menu::draw(Canvas& c){
             }
             c.FillRoundRect(737,222,278,278,14,bg);
             if(!preview.Empty())image(c,preview,748,233,256,256);
-            else text(c,757,367,cover_index?tr("JPG quadrado inválido","Invalid square JPEG"):tr("Sem capa","No cover"),17,muted);
-            text(c,270,531,tr("JPG quadrado (256 x 256). Mantenha a imagem no cartão SD.","Square JPEG (256 x 256). Keep the image on your SD card."),16,muted);
+            else text(c,757,367,cover_index?tr("Imagem inválida","Invalid image"):tr("Sem capa","No cover"),17,muted);
+            text(c,270,531,tr("PNG/JPG quadrado (256 x 256). Mantenha a imagem no cartão SD.","Square PNG/JPG (256 x 256). Keep the image on your SD card."),16,muted);
             text(c,270,574,tr("A  Aplicar     X  Recarregar     B  Voltar","A  Apply     X  Refresh     B  Back"),18,accent);
         }else if(screen==Screen::Options){
             const auto& g=games[selected];
