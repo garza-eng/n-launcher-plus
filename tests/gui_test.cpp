@@ -42,9 +42,34 @@ int main(int argc,char** argv){
     nlauncher::Menu betaMenu;betaMenu.start();assert(betaMenu.beta_channel());
     keys={};keys.l=true;betaMenu.update(keys);keys={};keys.down=true;betaMenu.update(keys);keys={};keys.down=true;betaMenu.update(keys);keys={};keys.left=true;betaMenu.update(keys);assert(!betaMenu.beta_channel());keys={};keys.b=true;betaMenu.update(keys);
     assert(Flow::ReadSettings(Flow::kMenuCfg)["update_channel"]=="stable");
-    keys={};keys.zr=true;betaMenu.update(keys);assert(Flow::ReadSettings(Flow::kMenuCfg)["library_filter"]=="folder");
-    keys={};keys.zr=true;betaMenu.update(keys);assert(Flow::ReadSettings(Flow::kMenuCfg)["library_filter"]=="extracted");
-    keys={};keys.zr=true;betaMenu.update(keys);assert(Flow::ReadSettings(Flow::kMenuCfg)["library_filter"]=="all");
+    // Check the selected platform through requests only. No game is started.
+    const auto beforeTabs=Flow::ReadSettings(Flow::kMenuCfg);
+    auto selectedAction=[&](){
+        nlauncher::Keys confirm{};
+        confirm.a=true;
+        return betaMenu.update(confirm).action;
+    };
+    auto checkTab=[&](bool first){
+        nlauncher::Keys trigger{};
+        trigger.zl=first;
+        trigger.zr=!first;
+        for(int i=0;i<2;++i){
+            assert(betaMenu.update(trigger).action==nlauncher::Action::None);
+            assert(betaMenu.in_library());
+            const auto action=selectedAction();
+            if(first){
+                bool hasFirst=false;
+                for(const auto& g:games)if(g.is_switch1)hasFirst=true;
+                assert(action==(hasFirst?nlauncher::Action::LaunchSw1:nlauncher::Action::None));
+            }else assert(action==nlauncher::Action::Launch);
+        }
+    };
+    checkTab(true);
+    checkTab(false);
+    keys={};keys.pad_left=true;keys.left=true;betaMenu.update(keys);
+    assert(selectedAction()!=nlauncher::Action::Launch);
+    checkTab(false);
+    assert(Flow::ReadSettings(Flow::kMenuCfg)==beforeTabs);
     keys={};keys.l=true;betaMenu.update(keys);keys={};keys.up=true;betaMenu.update(keys);keys={};keys.up=true;betaMenu.update(keys);keys={};keys.right=true;betaMenu.update(keys);keys={};keys.right=true;betaMenu.update(keys);assert(betaMenu.game_language_code()=="es-419");keys={};keys.b=true;betaMenu.update(keys);
     assert(Flow::ReadSettings(Flow::kMenuCfg)["game_language"]=="es-419");
     nlauncher::Menu langReload;langReload.start();assert(langReload.game_language_code()=="es-419");assert(!langReload.allow_exploit_manual());
