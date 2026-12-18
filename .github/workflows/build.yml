@@ -154,6 +154,18 @@ jobs:
           git -C "$sdk" fetch --depth=1 https://github.com/ouncebrew/ounce-devkit.git "$rev"
           git -C "$sdk" checkout --detach FETCH_HEAD
           test "$(git -C "$sdk" rev-parse HEAD)" = "$rev"
+          # Append a fallback on devkitPro's download host for each matching mirror.
+          # Preserve paths, pacman keyrings and signature verification.
+          cat > "$sdk/mirror.sh" <<'SH'
+          set -eu
+          for f in /opt/devkitpro/pacman/etc/pacman.conf /opt/devkitpro/pacman/etc/pacman.d/* /etc/pacman.conf /etc/pacman.d/*; do
+            [ -f "$f" ] || continue
+            grep -Eq '^[[:space:]]*Server[[:space:]]*=[[:space:]]*https://pkg[.]devkitpro[.]org/' "$f" || continue
+            echo "Adding devkitPro download fallback to $f"
+            sed -Ei '/^[[:space:]]*Server[[:space:]]*=[[:space:]]*https:\/\/pkg[.]devkitpro[.]org\//{ p; s|https://pkg[.]devkitpro[.]org/(packages/)?|https://downloads.devkitpro.org/packages/|; }' "$f"
+          done
+          SH
+          sed -i '/^FROM /a COPY mirror.sh /tmp/mirror.sh\nRUN sh /tmp/mirror.sh' "$sdk/Dockerfile"
           docker build -t ounce-devkit:local "$sdk"
       - name: Compile and verify the launcher
         shell: bash
