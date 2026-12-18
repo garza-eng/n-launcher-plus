@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Frontend-only output. No game sound or SD card access.
+// Frontend-only output. Optional user startup clip is read once, before playback.
 namespace plus_audio {
 using Cue=nlauncher::Menu::Cue;
 #if __has_include(<switch/services/audout.h>)
@@ -15,6 +15,32 @@ alignas(4096) static short launch_pcm[((launch_length+1023)/1024)*2048];
 static AudioOutBuffer buffers[4]{};
 static bool busy[4]{},opened=false,output_ok=false;
 bool available(){return output_ok;}
+static std::vector<short> custom;
+bool load_startup(const std::string& path){
+    std::ifstream file(path,std::ios::binary);
+    unsigned char header[12];
+    if(!file.read(reinterpret_cast<char*>(header),12)||std::memcmp(header,"RIFF",4)||std::memcmp(header+8,"WAVE",4))return false;
+    auto le=[](const unsigned char* b){return unsigned(b[0])|(unsigned(b[1])<<8)|(unsigned(b[2])<<16)|(unsigned(b[3])<<24);};
+    bool format=false;
+    for(int chunk_id=0;chunk_id<64;++chunk_id){
+        if(!file.read(reinterpret_cast<char*>(header),8))return false;
+        unsigned size=le(header+4);
+        if(size>480000)return false;
+        if(!std::memcmp(header,"fmt ",4)){
+            unsigned char fmt[16];
+            if(size<16||!file.read(reinterpret_cast<char*>(fmt),16))return false;
+            format=le(fmt)==0x00010001u&&le(fmt+4)==48000&&le(fmt+12)==0x00100002u;
+            size-=16;
+        }else if(!std::memcmp(header,"data",4)){
+            if(!format||!size||size%2)return false;
+            custom.resize(size/2);
+            if(!file.read(reinterpret_cast<char*>(custom.data()),size)){custom.clear();return false;}
+            return true;
+        }
+        file.seekg(size+(size&1u),std::ios::cur);
+    }
+    return false;
+}
 static Clip current{};
 static unsigned cursor=0;
 static int gain=0;
@@ -73,11 +99,16 @@ void play(Cue cue,int volume){
         }
         queue(3,launch_pcm,sizeof(launch_pcm),launch_length);
     }else{
-        current=clips[static_cast<unsigned>(cue)];cursor=0;
+        if(cue==Cue::Custom)current={custom.data(),unsigned(custom.size())};
+        else if(cue==Cue::Slide)current=clip(pcmSlide);
+        else if(cue==Cue::Snap)current=clip(pcmSnap);
+        else current=clips[static_cast<unsigned>(cue)];
+        cursor=0;
         pump();
     }
 }
 #else
+bool load_startup(const std::string&){return false;}
 bool available(){return false;}
 bool open(){return false;}
 void pump(){}

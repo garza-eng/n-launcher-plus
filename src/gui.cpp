@@ -103,6 +103,35 @@ void status_icon(Canvas& c,int x,int y,bool puzzle,bool active){
         for(int i=0;i<StatusTiles::side;++i)
             {auto& dst=c.Data()[(y-13+j)*c.Width()+x-13+i];dst=blend_ui(dst,active?white:blend_ui(bg,white,115),tile[j][i]*4);}
 }
+// Cache 16 x 16 subpixel coverage once. Transparent pixels leave the cover intact.
+void favorite_star(Canvas& c,int cx,int cy){
+    struct Mask {
+        short coverage[32][32]{};
+        Mask(){
+            constexpr float p[][2]={{16,0.5f},{20.4f,10.2f},{31,11.6f},{23.2f,19},
+                {25.4f,29.6f},{16,24.3f},{6.6f,29.6f},{8.8f,19},{1,11.6f},{11.6f,10.2f}};
+            for(int sy=0;sy<512;++sy){
+                const float y=(sy+0.5f)/16;
+                for(int i=0,j=9;i<10;j=i++){
+                    if((p[i][1]>y)==(p[j][1]>y))continue;
+                    const float x=p[i][0]+(y-p[i][1])*(p[j][0]-p[i][0])/(p[j][1]-p[i][1]);
+                    const int end=int(x*16+0.5f);
+                    const int sign=p[i][1]>p[j][1]?1:-1;
+                    for(int col=0;col<32;++col)
+                        coverage[sy/16][col]+=sign*std::clamp(end-16*col,0,16);
+                }
+            }
+        }
+    };
+    static const Mask mask;
+    const auto gold=MakeColor(255,196,32);
+    for(int y=0;y<32;++y)for(int x=0;x<32;++x){
+        const auto alpha=mask.coverage[y][x];
+        if(!alpha)continue;
+        auto& dst=c.Data()[(cy-16+y)*c.Width()+cx-16+x];
+        dst=blend_ui(dst,gold,alpha);
+    }
+}
 void edit_symbol(Canvas& c,int x,int y,int type,u32 ink){
     auto stroke=[&](int a,int b,int d,int e){
         const int n=std::max(std::abs(d-a),std::abs(e-b));
@@ -123,8 +152,7 @@ void edit_symbol(Canvas& c,int x,int y,int type,u32 ink){
             stroke(d*10,0,d*6,i*4);stroke(0,d*10,i*4,d*6);
         }
     }else{
-        constexpr int pts[][2]={{0,-11},{3,-4},{11,-3},{5,2},{7,10},{0,6},{-7,10},{-5,2},{-11,-3},{-3,-4},{0,-11}};
-        for(int i=0;i<10;++i)stroke(pts[i][0],pts[i][1],pts[i+1][0],pts[i+1][1]);
+        favorite_star(c,x,y);
     }
 }
 // Pre-filter large reductions, then bilinearly sample at pixel centers.
@@ -409,6 +437,10 @@ bool Menu::first_tab(const Flow::Game& g)const{
     const auto it=appearance.find("tab_"+appearance_id(g));
     return it==appearance.end()?g.is_switch1:it->second=="1";
 }
+namespace {
+constexpr Menu::Cue sound_list[]={Menu::Cue::Stop,Menu::Cue::Move,Menu::Cue::Select,Menu::Cue::Back,Menu::Cue::Favorite,Menu::Cue::Error,Menu::Cue::Slide,Menu::Cue::Snap,Menu::Cue::Tab,Menu::Cue::Custom};
+constexpr const char* sound_names[]={"Off","Move","Select","Back","Favorite","Error","Slide","Snap","Tab","startup.wav"};
+}
 #include "library_plus.inc"
 namespace {
 constexpr const char* wall_dir="/switch/n-launcher/backgrounds";
@@ -416,6 +448,131 @@ std::string duration_text(unsigned long seconds){
     return std::to_string(seconds/3600)+" h "+std::to_string(seconds/60%60)+" min";
 }
 }
+namespace {
+std::string last_date(unsigned long stamp,bool english){
+    if(!stamp)return english?"Last played  —":"Última vez  —";
+    std::time_t t=std::time_t(stamp);
+    char date[24]{};
+    const auto* local=std::localtime(&t);
+    if(!local||!std::strftime(date,sizeof date,english?"%m/%d/%Y":"%d/%m/%Y",local))return "—";
+    return std::string(english?"Last played  ":"Última vez  ")+date;
+}
+// Separable sliding box filter. One scanline of scratch, only on wallpaper load.
+void soften(std::vector<u32>& pixels){
+    u32 scratch[1280];
+    auto pass=[&](int count,int length,int stride,int pitch){
+        for(int i=0;i<count;++i){
+            u32* row=pixels.data()+i*pitch;
+            int r=0,g=0,b=0;
+            auto add=[&](int x,int sign){
+                auto v=row[std::clamp(x,0,length-1)*stride];
+                r+=int(v&255)*sign;g+=int((v>>8)&255)*sign;b+=int((v>>16)&255)*sign;
+            };
+            for(int x=-7;x<=7;++x)add(x,1);
+            for(int x=0;x<length;++x){
+                scratch[x]=MakeColor(r/15,g/15,b/15);
+                add(x-7,-1);add(x+8,1);
+            }
+            for(int x=0;x<length;++x)row[x*stride]=scratch[x];
+        }
+    };
+    pass(720,1280,1,1280);pass(1280,720,1280,1);
+}
+}
+void Menu::startup_chime(){
+    if(startup&&volume&&menu_audio&&play)play(sound_list[startup],volume);
+}
+void Menu::use_palette(){
+    palette(light,tint==6?0:tint);
+    if(tint!=6)return;
+    accent=MakeColor(rgb[0],rgb[1],rgb[2]);
+    // Preserve the stored RGB choice and adjust contrast for the current theme.
+    const int luma=(rgb[0]*30+rgb[1]*59+rgb[2]*11)/100;
+    if(light&&luma>115)accent=blend_ui(accent,MakeColor(0,0,0),256-115*256/luma);
+    if(!light&&luma<155)accent=blend_ui(accent,MakeColor(255,255,255),(155-luma)*256/(255-luma));
+    highlight=blend_ui(bg,accent,36);
+}
+void Menu::refresh_recent(){
+    recent.clear();
+    if(!recent_row)return;
+    for(int i=0;i<int(games.size());++i){
+        auto seq=number(appearance,"played_"+appearance_id(games[i]));
+        if(!seq)continue;
+        auto pos=recent.begin();
+        while(pos!=recent.end()&&number(appearance,"played_"+appearance_id(games[*pos]))>=seq)++pos;
+        recent.insert(pos,i);
+        if(recent.size()>3)recent.pop_back();
+    }
+}
+void Menu::choose_random(){
+    screen=Screen::Library;
+    if(hidden_only||games.empty())return;
+    if(!random_state)random_state=unsigned(std::chrono::steady_clock::now().time_since_epoch().count())|1u;
+    unsigned count=0;
+    int pick=-1;
+    for(int i=0;i<int(games.size());++i){
+        if(!games[i].error.empty()||i==selected)continue;
+        random_state^=random_state<<13;random_state^=random_state>>17;random_state^=random_state<<5;
+        if(random_state%++count==0)pick=i;
+    }
+    if(pick>=0)selected=pick;
+    last_focus=-1;
+}
+void Menu::draw_stats(Canvas& c){
+    unsigned long sum=0,runs=0,best=0,last=0;
+    std::string top="—",latest="—";
+    for(const auto& g:games){
+        auto id=appearance_id(g);
+        auto seconds=number(appearance,"seconds_"+id);
+        auto stamp=number(appearance,"last_"+id);
+        sum+=seconds;runs+=number(appearance,"runs_"+id);
+        if(seconds>best){best=seconds;top=display_title(g);}
+        if(stamp>last){last=stamp;latest=display_title(g);}
+    }
+    text(c,274,180,tr("Estatísticas","Statistics"),27);
+    text(c,775,178,tr("Seleção atual","Current view"),17,muted);
+    text(c,274,240,tr("Tempo estimado","Estimated play time"),18,muted);
+    text(c,274,284,duration_text(sum),30,accent);
+    text(c,703,240,tr("Aberturas","Launches"),18,muted);
+    text(c,703,284,std::to_string(runs),30,accent);
+    c.FillRect(274,310,730,1,line);
+    text(c,274,356,tr("Mais jogado","Most played"),18,muted);
+    text(c,274,397,fit(top,505,23),23);
+    text(c,790,397,duration_text(best),17,accent);
+    text(c,274,453,last_date(last,english),18,muted);
+    text(c,274,494,fit(latest,710,23),23);
+    text(c,274,563,tr("B  Voltar","B  Back"),18,accent);
+}
+void Menu::draw_title(Canvas& c,int x,int y,int width,const std::string& name,long long ms){
+    const int overflow=int(font.Measure(name,18))-width;
+    if(overflow<=0){text(c,x,y,name,18,white);return;}
+    const int travel=overflow*24;
+    const int phase=int(ms%(2*travel+2000));
+    int offset=std::clamp(std::min(phase-850,2*travel+1850-phase),0,travel)/24;
+    // Render a short UTF-8 window, restoring the pixels outside the title bounds.
+    std::size_t start=0,end=0;
+    int prev=0;
+    while(end<name.size()){
+        do{++end;}while(end<name.size()&&(static_cast<unsigned char>(name[end])&192)==128);
+        const int measured=int(font.Measure(name.substr(0,end),18));
+        if(measured<=offset){start=end;prev=measured;}
+        if(measured>offset+width+2)break;
+    }
+    const int left=std::max(0,x-32),right=std::min(int(c.Width()),x+width+32);
+    u32 saved[32][64];
+    for(int i=0;i<32;++i){
+        auto row=c.Data()+(y-23+i)*c.Width();
+        std::copy(row+left,row+x,saved[i]);
+        std::copy(row+x+width,row+right,saved[i]+32);
+    }
+    text(c,x+prev-offset,y,name.substr(start,end-start),18,white);
+    for(int i=0;i<32;++i){
+        auto row=c.Data()+(y-23+i)*c.Width();
+        std::copy_n(saved[i],x-left,row+left);
+        std::copy_n(saved[i]+32,right-x-width,row+x+width);
+    }
+}
+
 void Menu::close_session(){
     if(!appearance.count("active_game"))return;
     auto cfg=appearance;
@@ -446,17 +603,23 @@ void Menu::load_wall(){
                 result[y*1280+x]=blend_ui(bg,src.px[sy*src.w+sx],light?46:49);
             }
         }
+        if(blur)soften(result);
         wall.swap(result);
     }catch(const std::exception&){}
 }
 void Menu::visual_input(Keys k){
     if(k.b){screen=Screen::Settings;return;}
-    if(k.up)visual_row=(visual_row+2)%3;
-    if(k.down)visual_row=(visual_row+1)%3;
+    if(k.up)visual_row=(visual_row+6)%7;
+    if(k.down)visual_row=(visual_row+1)%7;
     if(!k.a&&!k.left&&!k.right)return;
     auto cfg=appearance;
     if(visual_row==0)cfg["light"]=light?"0":"1";
-    else if(visual_row==1)cfg["tint"]=std::to_string((tint+(k.left?5:1))%6);
+    else if(visual_row==1&&k.a){rgb_row=0;screen=Screen::RGB;return;}
+    else if(visual_row==1)cfg["tint"]=std::to_string((tint+(k.left?6:1))%7);
+    else if(visual_row==3)cfg["blur"]=blur?"0":"1";
+    else if(visual_row==4)cfg["reflection"]=reflection?"0":"1";
+    else if(visual_row==5)cfg["recents"]=recent_row?"0":"1";
+    else if(visual_row==6)cfg["speed"]=std::to_string((speed+(k.left?3:1))%4);
     else try{
         std::filesystem::create_directories(std::filesystem::u8path(Flow::OnCard(wall_dir)));
         std::vector<std::string> files,choices{""};
@@ -470,13 +633,15 @@ void Menu::visual_input(Keys k){
     }catch(const std::exception& ex){report(tr("Imagem","Background"),ex.what());return;}
     if(!persist(std::move(cfg)))return;
     light=number(appearance,"light")==1;
-    tint=int(number(appearance,"tint")%6);
-    palette(light,tint);
-    if(visual_row!=1)load_wall();
+    tint=int(number(appearance,"tint")%7);
+    use_palette();
+    read_preferences();refresh_recent();
+    if(visual_row==0||visual_row==2||visual_row==3)load_wall();
 }
 void Menu::draw(Canvas& c){
     using Clock=std::chrono::steady_clock;
-    palette(light,tint);
+    use_palette();
+    if(speed==3){transition=false;previous.clear();}
     if(transition){
         transition=false;
         try{previous.assign(c.Data(),c.Data()+1280*720);}
@@ -486,7 +651,7 @@ void Menu::draw(Canvas& c){
     draw_page(c);
     has_frame=!working&&!launch_active;
     if(previous.empty())return;
-    const float t=std::chrono::duration<float>(Clock::now()-motion_start).count()/(slide?.16f:.12f);
+    const float t=std::chrono::duration<float>(Clock::now()-motion_start).count()/((slide?.16f:.12f)*(speed==0?1.6f:speed==2?.65f:1.f));
     if(t>=1||!has_frame){previous.clear();return;}
     const float ease=t*t*(3-2*t);
     const int shift=slide?int((switch1_tab?-32:32)*(1-ease)):0;
@@ -522,7 +687,7 @@ void Menu::relocate(int to){
     auto b=games.begin();
     if(to<selected)std::rotate(b+to,b+selected,b+selected+1);
     else std::rotate(b+selected,b+selected+1,b+to+1);
-    selected=to;
+    selected=to;refresh_recent();
 }
 void Menu::show_cover(){
     Image original{};
@@ -557,9 +722,10 @@ void Menu::scan(){
     if(appearance.empty()&&!Flow::Exists(custom_file))
         appearance=Flow::ReadSettings(std::string(custom_file)+".bak");
     if(initial_scan)close_session();
+    read_preferences();
     light=number(appearance,"light")==1;
-    tint=int(number(appearance,"tint")%6);
-    palette(light,tint);
+    tint=int(number(appearance,"tint")%7);
+    use_palette();
     load_wall();
     games=Flow::ScanGames(folder);
     for(auto& g:games){
@@ -770,6 +936,7 @@ Request Menu::update(Keys k){
         transition=has_frame&&!working&&!was_busy&&!launch_active&&!opening;
         slide=tab!=switch1_tab;
     }
+    if(before==Screen::Audio&&audio_row>=3&&k.a)return result;
     if(was_busy){
         if(k.b){sound(Cue::Stop);sound(Cue::Back);}
     }else if(opening)sound(Cue::Launch);
@@ -797,7 +964,29 @@ Request Menu::handle(Keys k){
         return prepare_selected();
     }
     if(working){if(k.b)cancel=true;return {};}
+    if(screen==Screen::Stats){if(k.b)screen=Screen::View;return {};}
+    if(screen==Screen::RGB){
+        if(k.b){read_preferences();screen=Screen::Visual;return {};}
+        if(k.up)rgb_row=(rgb_row+2)%3;
+        if(k.down)rgb_row=(rgb_row+1)%3;
+        rgb[rgb_row]=std::clamp(rgb[rgb_row]+(k.right-k.left)+16*(k.r-k.l),0,255);
+        if(k.a){
+            auto cfg=appearance;
+            for(int i=0;i<3;++i)cfg["rgb"+std::to_string(i)]=std::to_string(rgb[i]);
+            cfg["tint"]="6";
+            if(persist(std::move(cfg))){tint=6;screen=Screen::Visual;}
+            else read_preferences();
+        }
+        return {};
+    }
     if(screen==Screen::Edit){
+        if(k.y){
+            auto cfg=appearance;
+            auto key="hidden_"+appearance_id(games[selected]);
+            if(hidden_only)cfg.erase(key);else cfg[key]="1";
+            if(persist(std::move(cfg))){screen=Screen::Library;rebuild_view();}
+            return {};
+        }
         if(k.b){screen=Screen::Library;return {};}
         if(k.x){screen=Screen::Library;scan();return {};}
         if(k.up)edit_row=(edit_row+5)%6;
@@ -1225,6 +1414,11 @@ Request Menu::handle(Keys k){
         }
         return {};
     }
+    if(k.l3&&recent_row&&!recent.empty()){
+        auto it=std::find(recent.begin(),recent.end(),selected);
+        selected=it==recent.end()||++it==recent.end()?recent.front():*it;
+        return {};
+    }
     if(k.r3){view_row=0;screen=Screen::View;return {};}
     if(k.b&&filtered()){clear_view();return {};}
     if(k.plus)return {Action::Exit,{},{},{}};
@@ -1248,6 +1442,7 @@ Request Menu::handle(Keys k){
             games.swap(other_games);
             selected=std::min(selected,std::max(0,int(games.size())-1));
         }
+        refresh_recent();
         // Keep the destination page, entering from the opposite side.
         // A short last page may only have its top row.
         if(crossed && !games.empty()){
@@ -1866,16 +2061,27 @@ void Menu::draw_page(Canvas& c){
         char buf[24]{};
         if(std::strftime(buf,sizeof buf,"%H:%M",clock_time))text(c,1170,46,buf,22,white);
     }
+    if(recent_row&&!editing&&!recent.empty()&&!filtered()){
+        text(c,32,114,tr("L3  Recentes","L3  Recent"),18,accent);
+        for(int i=0;i<int(recent.size());++i){
+            const int x=171+i*213;
+            const bool active=selected==recent[i];
+            c.FillRoundRect(x,86,202,40,10,active?accent:panel);
+            text(c,x+11,112,fit(display_title(games[recent[i]]),180,16),16,active?bg:white);
+        }
+    }else{
     text(c,32,121,switch1_tab?"Switch 1":"Switch 2",37,white);
     text(c,217,119,std::to_string(games.size())+tr(" jogos"," games"),21,muted);
+    }
     if(!editing){
         std::string summary=sort_mode?sort_label():"";
+        if(hidden_only)summary+=tr("  Ocultos","  Hidden games");
         if(played_only)summary+=tr("  Jogados","  Played only");
         if(favorites_only)summary+=tr("  Favoritos","  Favorites");
         if(active_group)summary+="  "+group_name(active_group);
         if(!query.empty())summary+="  / "+query;
         if(filtered())summary=std::string(tr("B Limpar  ","B Clear  "))+summary;
-        text(c,348,119,fit(summary,468,16),16,accent);
+        if(!recent_row||recent.empty()||filtered())text(c,348,119,fit(summary,468,16),16,accent);
         text(c,830,119,tr("R3  Biblioteca","R3  Library"),16,white);
         text(c,998,119,tr("L  Ajustes","L  Settings"),16,muted);
     }
@@ -1931,10 +2137,17 @@ void Menu::draw_page(Canvas& c){
                 text(c,x+18,y+28,"!",20,bg);
             }
             if(appearance.count("fav_"+appearance_id(g))){
-                c.FillRoundRect(x+side-34,y+5,29,29,10,bg);
-                edit_symbol(c,x+side-20,y+19,3,MakeColor(255,205,65));
+                favorite_star(c,x+side-23,y+23);
             }
-            text(c,x,y+27+side,fit(display_title(g),focus&&!editing?side-61:side,18),18,focus?white:muted);
+            if(focus&&screen==Screen::Library){
+                if(reflection&&!pixels.empty()){
+                    for(int j=0;j<18;++j)for(int u=4;u<side-4;++u){
+                        auto& dst=c.Data()[(y+side+pad+j)*c.Width()+x+u];
+                        dst=blend_ui(dst,pixels[(side-1-j)*side+u],unsigned(2*(18-j)));
+                    }
+                }
+                draw_title(c,x,y+side+27,side-61,display_title(g),elapsed_ms);
+            }else text(c,x,y+27+side,fit(display_title(g),side,18),18,focus?white:muted);
             if(focus && screen==Screen::Library){
                 const auto id=g.path+"|"+g.id;
                 auto entry=badge_flags.try_emplace(id,0u);
@@ -1997,7 +2210,10 @@ void Menu::draw_page(Canvas& c){
         if(screen==Screen::Move){
             text(c,930,570,tr("Direcional para mover","D-pad to move"),17,accent);
             text(c,930,600,std::to_string(selected+1)+" / "+std::to_string(games.size()),16,muted);
-        }else text(c,930,583,tr("X  Recarregar biblioteca","X  Refresh library"),17,muted);
+        }else{
+            text(c,930,568,hidden_only?tr("Y  Reexibir jogo","Y  Unhide game"):tr("Y  Ocultar jogo","Y  Hide game"),18,accent);
+            text(c,930,600,tr("X  Recarregar biblioteca","X  Refresh library"),17,muted);
+        }
         text(c,930,691,screen==Screen::Move?tr("B  Cancelar     A  Salvar","B  Cancel     A  Save"):tr("B  Voltar     A  Selecionar","B  Back     A  Select"),20,white);
         return;
     }
@@ -2011,7 +2227,7 @@ void Menu::draw_page(Canvas& c){
     if(storage.total_bytes){
         storage_bar(c,double(storage.free_bytes)/double(storage.total_bytes));
         char free_label[48]{};
-        const double gb=storage.free_bytes/1.0e9;
+        const double gb=storage.free_bytes/1073741824.0;
         std::snprintf(free_label,sizeof free_label,gb<10?"%.1f GB":"%.0f GB",gb);
         text(c,1031,703,fit(std::string(free_label)+tr(" livres"," free"),130,16),16,muted);
     }else text(c,974,703,tr("SD indisponível","SD unavailable"),16,muted);
@@ -2022,6 +2238,20 @@ void Menu::draw_page(Canvas& c){
         else c.FillRoundRect(238,126,805,476,22,panel);
         if(screen==Screen::Audio||screen==Screen::View||screen==Screen::Groups||screen==Screen::RemoveGroup){
             view_draw(c);
+        }else if(screen==Screen::Stats)draw_stats(c);
+        else if(screen==Screen::RGB){
+            const char* channels[]={tr("Vermelho","Red"),tr("Verde","Green"),tr("Azul","Blue")};
+            text(c,273,181,tr("Cor personalizada","Custom accent"),26);
+            c.FillRoundRect(845,149,155,45,10,MakeColor(rgb[0],rgb[1],rgb[2]));
+            for(int i=0;i<3;++i){
+                int y=247+76*i;
+                text(c,280,y,channels[i],20,i==rgb_row?accent:white);
+                c.FillRoundRect(452,y-17,400,12,6,line);
+                c.FillRoundRect(452+rgb[i]*390/255,y-23,12,24,5,i==rgb_row?accent:muted);
+                text(c,904,y,std::to_string(rgb[i]),19,white);
+            }
+            text(c,280,499,tr("Esq / Dir  1     L / R  16","Left / Right  1     L / R  16"),18,muted);
+            text(c,280,559,tr("B  Cancelar       A  Salvar","B  Cancel       A  Save"),18,accent);
         }else if(screen==Screen::PlayTime){
             text(c,276,183,tr("Tempo de jogo estimado","Estimated play time"),28);
             text(c,276,235,fit(display_title(games[selected]),710,22),22,muted);
@@ -2030,24 +2260,25 @@ void Menu::draw_page(Canvas& c){
             text(c,276,458,tr("Cima / baixo   Horas      Esq / dir   Minutos","Up / Down   Hours      Left / Right   Minutes"),20);
             text(c,276,556,tr("X  Zerar      B  Cancelar      A  Salvar","X  Reset      B  Cancel      A  Save"),18,accent);
         }else if(screen==Screen::Visual){
-            const char* colors[]={tr("Menta","Mint"),tr("Azul","Blue"),tr("Lilás","Lilac"),"Coral",tr("Ouro","Gold"),tr("Ciano","Cyan")};
+            const char* colors[]={tr("Menta","Mint"),tr("Azul","Blue"),tr("Lilás","Lilac"),"Coral",tr("Ouro","Gold"),tr("Ciano","Cyan"),"RGB"};
+            const char* rates[]={tr("Lenta","Slow"),tr("Normal","Normal"),tr("Rápida","Fast"),tr("Não","Off")};
+            auto on=[&](bool v){return v?tr("Sim","On"):tr("Não","Off");};
             const auto it=appearance.find("wall");
             const std::string values[]={light?tr("Claro","Light"):tr("Escuro","Dark"),colors[tint],
-                it==appearance.end()?tr("Padrão","Default"):wall.empty()?tr("Indisponível","Unavailable"):it->second};
-            const char* names[]={tr("Tema","Theme"),tr("Cor de destaque","Accent color"),tr("Imagem de fundo","Background")};
+                it==appearance.end()?tr("Padrão","Default"):wall.empty()?tr("Indisponível","Unavailable"):it->second,on(blur),on(reflection),on(recent_row),rates[speed]};
+            const char* names[]={tr("Tema","Theme"),tr("Cor de destaque","Accent color"),tr("Imagem de fundo","Background"),tr("Desfoque","Background blur"),tr("Reflexos","Cover reflections"),tr("Recentes","Recently played row"),tr("Transições","Menu transition speed")};
             text(c,274,183,tr("Aparência","Appearance"),28);
-            for(int i=0;i<3;++i){
-                const int y=213+i*68;
-                c.FillRoundRect(265,y,750,56,12,i==visual_row?accent:bg);
-                text(c,284,y+36,names[i],20,i==visual_row?bg:white);
-                text(c,632,y+36,fit(values[i],357,18),18,i==visual_row?bg:white);
+            for(int i=0;i<7;++i){
+                const int y=199+i*44;
+                c.FillRoundRect(265,y,750,40,10,i==visual_row?accent:bg);
+                text(c,284,y+27,names[i],18,i==visual_row?bg:white);
+                text(c,632,y+27,fit(values[i],357,17),17,i==visual_row?bg:white);
             }
-            text(c,277,464,tr("Imagens PNG / JPG em","Add PNG / JPG images to"),18,muted);
-            text(c,277,497,wall_dir,18);
+            text(c,277,534,visual_row==2?wall_dir:tr("A na cor para editar RGB","Press A on Accent color to edit RGB"),16,muted);
             text(c,277,565,tr("Esq / Dir  Alterar      B  Voltar","Left / Right  Change      B  Back"),18,accent);
         }else if(screen==Screen::Settings){
             text(c,270,170,tr("Ajustes do aplicativo","App settings"),26);
-            text(c,594,168,"N Launcher+ 0.7.0  ·  garza-eng / davidkalil10",15,muted);
+            text(c,594,168,"N Launcher+ 0.7.1  ·  garza-eng / davidkalil10",15,muted);
             const char* s_labels[]={
                 tr("Verificar atualizações ao abrir","Check for updates on startup"),
                 tr("Idioma do menu / Language","Menu language / Idioma"),
@@ -2183,7 +2414,8 @@ void Menu::draw_page(Canvas& c){
                     ?std::string("v")+g.update_version:std::string(tr("Selecionado","Selected"));
                 if(dlc_off)dlc_text=tr("Desativado","Disabled");
             }
-            text(c,266,106,fit(display_title(g),520,24),24,white);
+            text(c,266,106,fit(display_title(g),320,22),22,white);
+            text(c,598,104,last_date(number(appearance,"last_"+appearance_id(g)),english),14,accent);
             text(c,798,104,fit(g.id,216,15),15,muted);
             c.FillRoundRect(265,121,750,131,14,bg);
             const auto field=[&](int col,int row,const std::string& label,const std::string& value){

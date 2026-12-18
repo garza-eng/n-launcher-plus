@@ -33,6 +33,7 @@ void Menu::rebuild_view(std::string keep){
     const auto find=folded(query);
     for(const auto& g:catalog){
         const auto id=appearance_id(g);
+        if(bool(appearance.count("hidden_"+id))!=hidden_only)continue;
         if(played_only&&!appearance.count("played_"+id))continue;
         if(favorites_only&&!appearance.count("fav_"+id))continue;
         if(active_group&&!appearance.count(member_key(active_group)+id))continue;
@@ -45,6 +46,7 @@ void Menu::rebuild_view(std::string keep){
     other_selection=std::clamp(other_selection,0,std::max(0,int(other_games.size())-1));
     if(!keep.empty())for(int i=0;i<int(games.size());++i)
         if(appearance_id(games[i])==keep){selected=i;break;}
+    refresh_recent();
     last_focus=-1;
 }
 void Menu::read_preferences(){
@@ -53,6 +55,12 @@ void Menu::read_preferences(){
     menu_audio=number(appearance,"menu_sound",1)!=0;
     launch_audio=number(appearance,"launch_sound",1)!=0;
     volume=int(std::min(100ul,number(appearance,"volume",70)));
+    recent_row=number(appearance,"recents")!=0;
+    blur=number(appearance,"blur")!=0;
+    reflection=number(appearance,"reflection",1)!=0;
+    speed=int(number(appearance,"speed",1)%4);
+    startup=int(number(appearance,"startup")%10);
+    for(int i=0;i<3;++i)rgb[i]=int(number(appearance,"rgb"+std::to_string(i),i==0?80:i==1?226:184)%256);
     groups.clear();
     for(int i=1;i<=64;++i)if(!group_name(i).empty())groups.push_back(i);
     if(group_name(active_group).empty())active_group=0;
@@ -71,7 +79,7 @@ void Menu::remember_play(bool rollback){
         const auto id=appearance_id(games[selected]);
         cfg["runs_"+id]=std::to_string(number(cfg,"runs_"+id)+1);
         cfg["active_game"]=id;
-        cfg["active_time"]=std::to_string(std::time(nullptr));
+        cfg["last_"+id]=cfg["active_time"]=std::to_string(std::time(nullptr));
         cfg[key]=cfg["sequence"]=std::to_string(number(appearance,"sequence")+1);
         play_written=persist(std::move(cfg),true);
     }
@@ -103,16 +111,26 @@ void Menu::finish_typing(std::string value){
     group_row=1+int(std::find(groups.begin(),groups.end(),id)-groups.begin());
 }
 void Menu::clear_view(){
-    query.clear();played_only=false;active_group=0;favorites_only=false;selected=other_selection=0;
+    query.clear();hidden_only=false;played_only=false;active_group=0;favorites_only=false;selected=other_selection=0;
     screen=Screen::Library;rebuild_view();
 }
 void Menu::view_input(Keys k){
     if(screen==Screen::Audio){
         if(k.b){screen=Screen::Settings;return;}
-        if(k.up)audio_row=(audio_row+2)%3;
-        if(k.down)audio_row=(audio_row+1)%3;
+        if(k.up)audio_row=(audio_row+4)%5;
+        if(k.down)audio_row=(audio_row+1)%5;
+        if(audio_row>=3&&k.a){
+            const int sound_id=audio_row==3?preview_sound+1:startup;
+            if(sound_id&&play&&volume)play(sound_list[sound_id],volume);
+            return;
+        }
+        if(audio_row==3){
+            if(k.left||k.right)preview_sound=(preview_sound+(k.left?7:1))%8;
+            return;
+        }
         if(k.left||k.right||k.a){
             auto cfg=appearance;
+            if(audio_row==4)cfg["startup"]=std::to_string((startup+(k.left?9:1))%10);
             if(audio_row==0)cfg["menu_sound"]=menu_audio?"0":"1";
             if(audio_row==1)cfg["launch_sound"]=launch_audio?"0":"1";
             if(audio_row==2)cfg["volume"]=std::to_string(std::clamp(volume+(k.left?-5:5),0,100));
@@ -163,6 +181,13 @@ void Menu::view_input(Keys k){
         return;
     }
     if(k.b){screen=Screen::Library;return;}
+    if(k.y){choose_random();return;}
+    if(k.plus){screen=Screen::Stats;return;}
+    if(k.minus){
+        const bool show=!hidden_only;
+        query.clear();active_group=0;played_only=favorites_only=false;
+        hidden_only=show;screen=Screen::Library;selected=other_selection=0;rebuild_view();return;
+    }
     if(k.x){
         if(!played_only){
             auto cfg=appearance;cfg["sort"]="2";
@@ -199,9 +224,13 @@ void Menu::view_draw(Canvas& c){
         row(0,audio_row==0,tr("Menu","Menu sounds"),toggle(menu_audio));
         row(1,audio_row==1,tr("Abertura","Launch sounds"),toggle(launch_audio));
         row(2,audio_row==2,tr("Volume","Volume"),std::to_string(volume)+"%");
-        c.FillRoundRect(282,387,710,10,5,line);
-        if(volume)c.FillRoundRect(282,387,710*volume/100,10,std::min(5,volume*3),accent);
-        text(c,282,455,audio_ready?"Pebble  +  Mist":tr("Som indisponível","Audio output unavailable"),19,muted);
+        row(3,audio_row==3,tr("Ouvir efeito","Preview effect"),sound_names[preview_sound+1]);
+        row(4,audio_row==4,tr("Som inicial","Startup sound"),startup?sound_names[startup]:tr("Não","Off"));
+        c.FillRoundRect(282,480,710,10,5,line);
+        if(volume)c.FillRoundRect(282,480,710*volume/100,10,std::min(5,volume*3),accent);
+        text(c,282,527,!audio_ready?tr("Som indisponível","Audio output unavailable"):
+            startup==9&&!custom_ready?tr("Use startup.wav mono 48 kHz / 16 bit","Add startup.wav · 48 kHz mono 16-bit PCM"):
+            tr("A  Ouvir     ·     Pebble + Mist","A  Preview     ·     Pebble + Mist"),17,muted);
         text(c,273,574,tr("Esq / Dir  Ajustar     B  Voltar","Left / Right  Adjust     B  Back"),18,accent);
     }else if(screen==Screen::RemoveGroup){
         text(c,270,171,tr("Excluir coleção?","Delete collection?"),26);
@@ -229,6 +258,6 @@ void Menu::view_draw(Canvas& c){
         row(3,view_row==3,tr("Ordenar","Sort"),sort_label());
         row(4,view_row==4,tr("Grade","Grid"),std::to_string(columns)+tr(" por linha"," per row"));
         row(5,view_row==5,tr("Limpar filtros","Clear filters"),"");
-        text(c,273,574,tr("A  Escolher    Esq / Dir  Alterar    B  Voltar","A  Select    Left / Right  Change    B  Back"),18,accent);
+        text(c,273,574,tr("Y  Sortear     −  Ocultos     +  Estatísticas     B  Voltar","Y  Random     −  Hidden games     +  Statistics     B  Back"),17,accent);
     }
 }

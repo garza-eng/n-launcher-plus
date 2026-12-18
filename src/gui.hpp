@@ -16,7 +16,7 @@ struct ModEntry {std::string name;bool enabled{};};
 struct Request {Action action{};std::string path;std::string id;std::string title;nx2link::MemoryProfile memory{};std::string update_path{};std::vector<std::string> dlc_paths{};bool dlc_off{};};
 class Menu {
 public:
-    enum class Cue {Move,Select,Back,Tab,Favorite,Error,Launch,Stop};
+    enum class Cue {Move,Select,Back,Tab,Favorite,Error,Launch,Stop,Slide,Snap,Custom};
     void (*play)(Cue,int)=nullptr;
     bool audio_ready=false;
     void remember_play(bool rollback=false);
@@ -24,6 +24,9 @@ public:
     void draw_launch_clean(SwitchFrontend::Ui::Canvas&);
     void signal_error(){sound(Cue::Error);}
     void start();
+    void startup_chime();
+    bool custom_ready=false;
+    bool wants_custom()const{return startup==9;}
     struct Storage {std::uint64_t free_bytes{},total_bytes{};};
     Storage (*read_storage)()=nullptr;
     void start_launch_animation();
@@ -77,7 +80,7 @@ private:
     void read_preferences();
     std::string group_name(int)const;
     const char* sort_label()const;
-    bool filtered()const{return played_only||favorites_only||active_group||!query.empty();}
+    bool filtered()const{return hidden_only||played_only||favorites_only||active_group||!query.empty();}
     std::vector<Flow::Game> catalog;
     std::vector<int> groups;
     std::string query;
@@ -102,6 +105,16 @@ private:
     std::vector<SwitchFrontend::Ui::u32> wall,previous;
     std::chrono::steady_clock::time_point motion_start{};
     bool light=false,transition=false,slide=false,has_frame=false;
+    bool hidden_only=false,recent_row=false,blur=false,reflection=true;
+    int speed=1,startup=0,preview_sound=0,rgb_row=0;
+    int rgb[3]={80,226,184};
+    unsigned random_state=0;
+    std::vector<int> recent;
+    void refresh_recent();
+    void choose_random();
+    void use_palette();
+    void draw_stats(SwitchFrontend::Ui::Canvas&);
+    void draw_title(SwitchFrontend::Ui::Canvas&,int,int,int,const std::string&,long long);
     int tint=0,visual_row=0;
     unsigned long edit_minutes=0;
     void scan();void folders();void save();
@@ -121,7 +134,7 @@ private:
     SwitchFrontend::Ui::Font font;
     std::string folder{Flow::kDefaultGames},picker{ "/" },title,detail;
     std::vector<std::string> dirs;
-    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Update,Restart,Settings,Rename,Cover,Edit,Move,Audio,View,Groups,RemoveGroup,Visual,PlayTime} screen{Screen::Library};
+    enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Update,Restart,Settings,Rename,Cover,Edit,Move,Audio,View,Groups,RemoveGroup,Visual,PlayTime,Stats,RGB} screen{Screen::Library};
     int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},mods_cursor{},upd_cursor{},delete_cursor{},game_lang{};
     std::string upd_picker{"/"};
     std::vector<std::string> upd_entries;

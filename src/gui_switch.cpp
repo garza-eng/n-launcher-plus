@@ -355,6 +355,8 @@ int main(int argc,char** argv){
         menu.start();
         menu.play=plus_audio::play;
         menu.audio_ready=plus_audio::open();
+        menu.custom_ready=plus_audio::load_startup("sdmc:/switch/n-launcher/startup.wav");
+        menu.startup_chime();
     }
     catch(const std::exception& e){startup_error=true;menu.report("Dados preservados",std::string(e.what())+". Feche o aplicativo para organizar as pastas.");}
     nx2link::UpdateManifest pending_update;
