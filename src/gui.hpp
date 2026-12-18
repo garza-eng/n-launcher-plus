@@ -152,7 +152,7 @@ private:
     bool launch_active{},opening{};
     std::chrono::steady_clock::time_point launch_origin{};
     Request prepare_selected();
-    bool working{},cancel{},automatic_updates{true},startup_check_pending{true},english{},beta_updates{},opt_sd_saves{true},opt_standin{true},opt_debug_log{},allow_exploit_donors{};unsigned opt_gpu_mb{};float progress{-1};
+    bool working{},cancel{},automatic_updates{},startup_check_pending{},english{},beta_updates{},opt_sd_saves{true},opt_standin{true},opt_debug_log{},allow_exploit_donors{};unsigned opt_gpu_mb{};float progress{-1};
     std::string update_notice;
     std::size_t message_scroll{};unsigned frames{};
 };

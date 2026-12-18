@@ -105,11 +105,11 @@ void status_icon(Canvas& c,int x,int y,bool puzzle,bool active){
 }
 #include "plus_intro.inc"
 void favorite_star(Canvas& c,int cx,int cy){
-    static_assert(sizeof(star_rgba)==34*34*4);
-    for(int y=0;y<34;++y)for(int x=0;x<34;++x){
-        const auto* pixel=star_rgba+4*(y*34+x);
+    static_assert(sizeof(star_rgba)==28*28*4);
+    for(int y=0;y<28;++y)for(int x=0;x<28;++x){
+        const auto* pixel=star_rgba+4*(y*28+x);
         if(!pixel[3])continue;
-        auto& dst=c.Data()[(cy-17+y)*c.Width()+cx-17+x];
+        auto& dst=c.Data()[(cy-14+y)*c.Width()+cx-14+x];
         dst=blend_ui(dst,MakeColor(pixel[0],pixel[1],pixel[2]),(pixel[3]*256u+127)/255);
     }
 }
@@ -737,7 +737,7 @@ std::string Menu::game_language_code()const{
     return (game_lang>=0&&game_lang<kGameLangCount)?std::string(kGameLangs[game_lang].code):std::string{};
 }
 namespace {void warm_launch_art();}
-void Menu::start(){if(animate_before_launch)warm_launch_art();auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;english=cfg["language"]=="en";beta_updates=cfg["update_channel"]=="beta";allow_exploit_donors=cfg["allow_exploit_donors"]=="1";game_lang=find_game_lang(cfg["game_language"]);if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
+void Menu::start(){if(animate_before_launch)warm_launch_art();auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["plus_check_updates"]=="1";startup_check_pending=automatic_updates;english=cfg["language"]=="en";beta_updates=cfg["update_channel"]=="beta";allow_exploit_donors=cfg["allow_exploit_donors"]=="1";game_lang=find_game_lang(cfg["game_language"]);if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
 void Menu::folders(){dirs=Flow::ListFolders(picker);dirs.erase(std::remove_if(dirs.begin(),dirs.end(),[](const std::string& s){auto tail=s.size()>=4?s.substr(s.size()-4):"";std::transform(tail.begin(),tail.end(),tail.begin(),[](unsigned char c){return std::tolower(c);});return tail==".nup"||tail==".nsp"||tail==".nsz"||tail==".xci";}),dirs.end());folder_cursor=0;}
 std::vector<std::string> Menu::message_lines(){
     std::vector<std::string> lines;std::istringstream input(detail);std::string paragraph;
@@ -1088,7 +1088,7 @@ Request Menu::handle(Keys k){
         if(k.a||k.left||k.right){
             auto cfg=Flow::ReadSettings(Flow::kMenuCfg);
             if(settings_cursor==0){
-                cfg["check_updates"]=automatic_updates?"0":"1";
+                cfg["plus_check_updates"]=automatic_updates?"0":"1";
                 if(Flow::WriteSettings(Flow::kMenuCfg,cfg))automatic_updates=!automatic_updates;
                 else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
             }else if(settings_cursor==1){
@@ -2211,7 +2211,7 @@ void Menu::draw_page(Canvas& c,bool header){
                 text(c,x+18,y+28,"!",20,bg);
             }
             if(appearance.count("fav_"+appearance_id(g))){
-                favorite_star(c,x+side-23,y+23);
+                favorite_star(c,x+side-20,y+20);
             }
             if(focus&&screen==Screen::Library){
                 if(reflection&&!pixels.empty()){
@@ -2352,7 +2352,7 @@ void Menu::draw_page(Canvas& c,bool header){
             text(c,277,565,tr("Esq / Dir  Alterar      B  Voltar","Left / Right  Change      B  Back"),18,accent);
         }else if(screen==Screen::Settings){
             text(c,270,170,tr("Ajustes do aplicativo","App settings"),26);
-            text(c,594,168,"N Launcher+ 0.7.2  ·  garza-eng / davidkalil10",15,muted);
+            text(c,594,168,"N Launcher+ 0.7.3  ·  garza-eng / davidkalil10",15,muted);
             const char* s_labels[]={
                 tr("Verificar atualizações ao abrir","Check for updates on startup"),
                 tr("Idioma do menu / Language","Menu language / Idioma"),
