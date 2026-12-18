@@ -19,7 +19,8 @@ public:
     struct Storage {std::uint64_t free_bytes{},total_bytes{};};
     Storage (*read_storage)()=nullptr;
     void start_launch_animation();
-    void launch_frame_presented();
+    bool animate_before_launch=false;
+    bool showing_launch()const{return launch_active;}
     Request update(Keys keys);
     void draw(SwitchFrontend::Ui::Canvas& canvas);
     void report(std::string title,std::string detail,bool busy=false,float fraction=-1);
@@ -90,9 +91,9 @@ private:
     std::string donor_reqs;
     std::uint64_t selected_donor{};
     nx2link::MemoryProfile memory{};std::string update_version;uint64_t update_size{};
-    bool launch_active{};
-    std::chrono::steady_clock::time_point launch_previous{};
-    std::chrono::microseconds launch_elapsed{};
+    bool launch_active{},opening{};
+    std::chrono::steady_clock::time_point launch_origin{};
+    Request prepare_selected();
     bool working{},cancel{},automatic_updates{true},startup_check_pending{true},english{},beta_updates{},opt_sd_saves{true},opt_standin{true},opt_debug_log{},allow_exploit_donors{};unsigned opt_gpu_mb{};float progress{-1};
     std::string update_notice;
     std::size_t message_scroll{};unsigned frames{};

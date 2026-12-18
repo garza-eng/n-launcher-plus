@@ -414,7 +414,8 @@ void Menu::scan(){
 std::string Menu::game_language_code()const{
     return (game_lang>=0&&game_lang<kGameLangCount)?std::string(kGameLangs[game_lang].code):std::string{};
 }
-void Menu::start(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;english=cfg["language"]=="en";beta_updates=cfg["update_channel"]=="beta";allow_exploit_donors=cfg["allow_exploit_donors"]=="1";game_lang=find_game_lang(cfg["game_language"]);if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
+namespace {void warm_launch_art();}
+void Menu::start(){if(animate_before_launch)warm_launch_art();auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;english=cfg["language"]=="en";beta_updates=cfg["update_channel"]=="beta";allow_exploit_donors=cfg["allow_exploit_donors"]=="1";game_lang=find_game_lang(cfg["game_language"]);if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
 void Menu::folders(){dirs=Flow::ListFolders(picker);dirs.erase(std::remove_if(dirs.begin(),dirs.end(),[](const std::string& s){auto tail=s.size()>=4?s.substr(s.size()-4):"";std::transform(tail.begin(),tail.end(),tail.begin(),[](unsigned char c){return std::tolower(c);});return tail==".nup"||tail==".nsp"||tail==".nsz"||tail==".xci";}),dirs.end());folder_cursor=0;}
 std::vector<std::string> Menu::message_lines(){
     std::vector<std::string> lines;std::istringstream input(detail);std::string paragraph;
@@ -580,6 +581,17 @@ bool Menu::begin_startup_check(Action requested,bool operation_active){
 }
 void Menu::finish_auto_check(bool failed,bool canceled){working=false;cancel=false;screen=Screen::Library;update_notice=failed&&!canceled?tr("Não foi possível verificar atualizações. R permite tentar novamente.","Could not check for updates. Press R to try again."):"";}
 Request Menu::update(Keys k){
+    if(opening){
+        if(k.b){
+            opening=launch_active=working=cancel=false;
+            screen=Screen::Library;
+            return {};
+        }
+        // Keep polling input while the controller halves slide in.
+        if(std::chrono::steady_clock::now()-launch_origin<std::chrono::milliseconds(620))return {};
+        opening=false;
+        return prepare_selected();
+    }
     if(working){if(k.b)cancel=true;return {};}
     if(screen==Screen::Edit){
         if(k.b){screen=Screen::Library;return {};}
@@ -1038,6 +1050,18 @@ Request Menu::update(Keys k){
     if(k.a){
         const auto& g=games[selected];
         if(!g.error.empty()){report(tr("Não foi possível abrir","Could not open"),g.error);return {};}
+        if(animate_before_launch){
+            report("","",true);
+            start_launch_animation();
+            opening=true;
+            return {};
+        }
+        return prepare_selected();
+    }
+    return {};
+}
+Request Menu::prepare_selected(){
+        const auto& g=games[selected];
         if(!g.id.empty()){
             auto gcfg=game_settings(g);
             if(gcfg.find("mods_enabled")==gcfg.end()){
@@ -1047,8 +1071,6 @@ Request Menu::update(Keys k){
         }
         if(g.is_switch1)return request(Action::LaunchSw1);
         return request(Action::Launch);
-    }
-    return {};
 }
 // Full-screen preparation animation. Time is sampled, never waited on.
 namespace {
@@ -1455,16 +1477,6 @@ void draw_header_logo(Canvas& c){
         if(a)c.Data()[(6+y)*c.Width()+26+x]=MakeColor(10+245*a/255,15+240*a/255,32+223*a/255);
     }
 }
-void draw_launch_mark(Canvas& c,int ms){
-    const auto base=MakeColor(6,10,21);
-    const auto teal=MakeColor(51,232,218),coral=MakeColor(255,100,112);
-    const auto shell=MakeColor(235,242,252),glass=MakeColor(12,54,70);
-    c.Clear(base);
-    auto ramp=[](int time,int begin,int duration){
-        const float t=std::clamp(float(time-begin)/duration,0.f,1.f);
-        return t*t*(3.f-2.f*t);
-    };
-    const int y=329+int(15*(1-ramp(ms,0,230)))+int(4*(ramp(ms,515,65)-ramp(ms,580,105)));
     // One symmetric quarter of the glow, sampled every two pixels.
     // Precompute falloff once, then change just the palette during loading.
     struct Halo {
@@ -1480,7 +1492,22 @@ void draw_launch_mark(Canvas& c,int ms){
             }
         }
     };
-    static const Halo halo;
+    const Halo& cached_halo(){
+        static const Halo halo;
+        return halo;
+    }
+void warm_launch_art(){(void)cached_halo();}
+void draw_launch_mark(Canvas& c,int ms){
+    const auto base=MakeColor(6,10,21);
+    const auto teal=MakeColor(51,232,218),coral=MakeColor(255,100,112);
+    const auto shell=MakeColor(235,242,252),glass=MakeColor(12,54,70);
+    c.Clear(base);
+    auto ramp=[](int time,int begin,int duration){
+        const float t=std::clamp(float(time-begin)/duration,0.f,1.f);
+        return t*t*(3.f-2.f*t);
+    };
+    const int y=std::clamp(329+int(15*(1-ramp(ms,0,230)))+int(4*(ramp(ms,515,65)-ramp(ms,580,105))),320,399);
+    const auto& halo=cached_halo();
     const float breathe=.5f+.5f*std::cos(((ms%2350)-590)*6.2831853f/2350);
     const float flash=ramp(ms,405,185)-ramp(ms,590,390);
     const float strength=ramp(ms,30,480)*(.48f+.23f*breathe+.33f*flash);
@@ -1490,16 +1517,16 @@ void draw_launch_mark(Canvas& c,int ms){
         palette[i]=MakeColor(6+int(86*a+.5f),10+int(185*a+.5f),21+int(234*a+.5f));
     }
     for(int v=0;v<160;++v){
-        auto* top=c.Data()+(y-2*v-1)*c.Width()+640;
-        auto* bottom=c.Data()+(y+2*v)*c.Width()+640;
+        auto* top=c.Data()+(y-2*v-2)*c.Width()+120;
+        auto* bottom=c.Data()+(y+2*v)*c.Width()+120;
         for(int u=0;u<260;++u){
             const auto col=palette[halo.level[v][u]];
             const int i=u*2;
-            top[-i-2]=top[-i-1]=top[i]=top[i+1]=col;
-            bottom[-i-2]=bottom[-i-1]=bottom[i]=bottom[i+1]=col;
+            top[518-i]=top[519-i]=top[520+i]=top[521+i]=col;
+            bottom[518-i]=bottom[519-i]=bottom[520+i]=bottom[521+i]=col;
         }
-        std::copy_n(top-520,1040,top-520+c.Width());
-        std::copy_n(bottom-520,1040,bottom-520+c.Width());
+        std::copy_n(top,1040,top+c.Width());
+        std::copy_n(bottom,1040,bottom+c.Width());
     }
     // Center display and the user's split N+ monogram.
     c.FillRoundRect(517,y-75,246,150,14,shell);
@@ -1547,18 +1574,7 @@ void draw_launch_mark(Canvas& c,int ms){
 }
 void Menu::start_launch_animation(){
     launch_active=true;
-    launch_previous=std::chrono::steady_clock::now();
-    launch_elapsed={};
-}
-
-void Menu::launch_frame_presented(){
-    if(!launch_active || !working || screen!=Screen::Message)return;
-    using namespace std::chrono;
-    const auto now=steady_clock::now();
-    const auto delta=duration_cast<microseconds>(now-launch_previous);
-    launch_previous=now;
-    // A late framebuffer must not consume the whole slide in one jump.
-    launch_elapsed+=std::min(delta,microseconds(launch_elapsed<milliseconds(950)?25000:50000));
+    launch_origin=std::chrono::steady_clock::now();
 }
 
 namespace {
@@ -1578,7 +1594,7 @@ int focus_border(int ms){
 void Menu::draw(Canvas& c){
     ++frames;
     if(launch_active && working && screen==Screen::Message){
-        const int ms=int(std::min<long long>(launch_elapsed.count()/1000,2000000000));
+        const int ms=int(std::min<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-launch_origin).count(),2000000000));
         draw_launch_mark(c,ms);
         if(ms>1500 && progress>=0.f && progress<=1.f){
             c.FillRoundRect(490,528,300,4,2,line);

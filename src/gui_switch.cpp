@@ -282,7 +282,29 @@ void work(void* arg){
     if(job.request.action==nlauncher::Action::Launch)nlauncher::launch_trace("worker.finished",job.success?"success":"failed");
     job.done.store(true);
 }
-bool present(Framebuffer& fb,SwitchFrontend::Ui::Canvas& c,nlauncher::Menu* menu=nullptr){
+struct FrameStats {
+    using Clock=std::chrono::steady_clock;
+    Clock::time_point start{},last{},draw_start{},draw_end{};
+    unsigned count{},missed{};
+    long long max_gap{},max_draw{},max_present{};
+    static long long us(Clock::time_point a,Clock::time_point b){
+        return std::chrono::duration_cast<std::chrono::microseconds>(b-a).count();
+    }
+    void reset(){*this=FrameStats{};start=last=Clock::now();}
+    void presented(){
+        const auto now=Clock::now();
+        ++count;
+        max_gap=std::max(max_gap,us(last,now));
+        max_draw=std::max(max_draw,us(draw_start,draw_end));
+        max_present=std::max(max_present,us(draw_end,now));
+        last=now;
+    }
+    void print(FILE* f,const char* phase)const{
+        std::fprintf(f,"%s frames=%u timeouts=%u duration_us=%lld max_gap_us=%lld max_draw_us=%lld max_present_us=%lld\n",
+            phase,count,missed,us(start,last),max_gap,max_draw,max_present);
+    }
+};
+bool present(Framebuffer& fb,SwitchFrontend::Ui::Canvas& c,FrameStats* stats=nullptr){
     u32 pitch=0;void* pixels=nullptr;
     const Result rc=nx2link::acquire_cpu_frame(fb,pitch,pixels,[&](u32 slot)->Result {
         auto* window=cpuwinGet(fb.win);
@@ -290,7 +312,8 @@ bool present(Framebuffer& fb,SwitchFrontend::Ui::Canvas& c,nlauncher::Menu* menu
     });
     if(R_FAILED(rc)){
         static unsigned said=0;
-        if(said++<8)nlauncher::launch_trace("display.acquire.failed",std::to_string(rc));
+        if(stats)++stats->missed;
+        else if(said++<8)nlauncher::launch_trace("display.acquire.failed",std::to_string(rc));
         // Keep the pending image untouched. The event/job loop gets control again,
         // so preparation, cancellation and handoff can progress despite a late frame.
         return rc==KERNELRESULT(TimedOut);
@@ -298,7 +321,7 @@ bool present(Framebuffer& fb,SwitchFrontend::Ui::Canvas& c,nlauncher::Menu* menu
     auto* out=static_cast<u8*>(pixels);
     for(int y=0;y<c.Height();++y)std::memcpy(out+y*pitch,c.Data()+y*c.Width(),c.Width()*4);
     framebufferEnd(&fb);
-    if(menu)menu->launch_frame_presented();
+    if(stats)stats->presented();
     return true;
 }
 }
@@ -321,10 +344,12 @@ int main(int argc,char** argv){
                total<=0 || available<0 || available>total)return {};
             return {static_cast<std::uint64_t>(available),static_cast<std::uint64_t>(total)};
         };
+        menu.animate_before_launch=true;
         menu.start();
     }
     catch(const std::exception& e){startup_error=true;menu.report("Dados preservados",std::string(e.what())+". Feche o aplicativo para organizar as pastas.");}
     nx2link::UpdateManifest pending_update;
+    FrameStats intro_stats,loading_stats;
     bool leave=false;
     while(appletMainLoop()){
         padUpdate(&pad);auto bits=padGetButtonsDown(&pad);Keys k;
@@ -340,6 +365,14 @@ int main(int argc,char** argv){
             if(k.b)job->cancel.store(true);
             if(job->done.load()){
                 threadWaitForExit(&job->thread);threadClose(&job->thread);
+                if(job->request.action==Action::Launch || job->request.action==Action::LaunchSw1){
+                    // One summary after preparation. Never write to the SD on each frame.
+                    if(auto* f=std::fopen("sdmc:/switch/n-launcher/logs/animation.log","w")){
+                        intro_stats.print(f,"opening");
+                        loading_stats.print(f,"loading");
+                        std::fclose(f);
+                    }
+                }
                 if(job->success&&job->cancel.load()&&job->request.action==Action::Launch){job->success=false;job->result=menu.tr("Preparação cancelada antes de iniciar o jogo. Cache verificado preservado.","Preparation canceled before launching the game. Verified cache preserved.");}
                 if(job->success&&job->request.action==Action::Launch){
                     const auto loader=Flow::OnCard(Flow::kGameNro);
@@ -453,7 +486,11 @@ int main(int argc,char** argv){
         if(leave)break;
         // A newly displayed update prompt requires a fresh confirmation press.
         if(completed_job)k={};
-        auto req=menu.update(k);bool automatic_request=menu.begin_startup_check(req.action,bool(job));
+        const bool was_launching=menu.showing_launch();
+        auto req=menu.update(k);
+        if(!was_launching && menu.showing_launch())intro_stats.reset();
+        if(req.action==Action::Launch || req.action==Action::LaunchSw1)loading_stats.reset();
+        bool automatic_request=menu.begin_startup_check(req.action,bool(job));
         if(automatic_request)req.action=Action::CheckUpdate;
         if(req.action==Action::Exit)break;
         if(req.action==Action::Restart){
@@ -492,11 +529,14 @@ int main(int argc,char** argv){
             if(R_FAILED(rc)){job.reset();if(automatic_request)menu.finish_auto_check(true);else menu.report(menu.tr("Não foi possível iniciar","Could not start"),menu.tr("A operação não começou. Seus arquivos não foram alterados.","The operation did not start. Your files were not modified."));}
             else{
                 menu.report(automatic_request?menu.tr("Verificando atualizações ao abrir","Checking for updates on startup"):menu.tr("Iniciando verificação","Starting verification"),menu.tr("Aguarde…","Please wait…"),true);
-                if(req.action==Action::Launch||req.action==Action::LaunchSw1)
-                    menu.start_launch_animation();
+
             }
         }
-        menu.draw(*canvas);if(!present(fb,*canvas,&menu))break;
+        FrameStats* stats=menu.showing_launch()?(job?&loading_stats:&intro_stats):nullptr;
+        if(stats)stats->draw_start=FrameStats::Clock::now();
+        menu.draw(*canvas);
+        if(stats)stats->draw_end=FrameStats::Clock::now();
+        if(!present(fb,*canvas,stats))break;
     }
     // Do not release shared buffers while a native worker still owns them.
     if(job){job->cancel.store(true);threadWaitForExit(&job->thread);threadClose(&job->thread);}
