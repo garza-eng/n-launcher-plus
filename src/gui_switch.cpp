@@ -321,6 +321,8 @@ int main(int argc,char** argv){
         k.a=bits&HidNpadButton_A;k.b=bits&HidNpadButton_B;k.x=bits&HidNpadButton_X;k.y=bits&HidNpadButton_Y;k.plus=bits&HidNpadButton_Plus;k.minus=bits&HidNpadButton_Minus;
         k.r=bits&HidNpadButton_R;k.l=bits&HidNpadButton_L;k.zr=bits&HidNpadButton_ZR;k.zl=bits&HidNpadButton_ZL;
         if(startup_error){if(k.b||k.plus)break;menu.draw(*canvas);if(!present(fb,*canvas))break;continue;}
+        k.pad_left=bits&HidNpadButton_Left;
+        k.pad_right=bits&HidNpadButton_Right;
         k.up=bits&HidNpadButton_AnyUp;k.down=bits&HidNpadButton_AnyDown;k.left=bits&HidNpadButton_AnyLeft;k.right=bits&HidNpadButton_AnyRight;
         bool completed_job=false;
         if(job){

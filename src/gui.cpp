@@ -171,9 +171,18 @@ void Menu::scan(){
             std::all_of(games.begin(),games.end(),[](const Flow::Game& g){return g.is_switch1;}));
         initial_scan=false;
     }
-    games.erase(std::remove_if(games.begin(),games.end(),[this](const Flow::Game& g){
-        return g.is_switch1!=switch1_tab;
-    }),games.end());
+    other_games.clear();
+    tabs_dirty=false;
+    card_ready.clear();
+    auto dest=games.begin();
+    for(auto it=games.begin();it!=games.end();++it){
+        if(it->is_switch1!=switch1_tab)other_games.push_back(std::move(*it));
+        else{
+            if(dest!=it)*dest=std::move(*it);
+            ++dest;
+        }
+    }
+    games.erase(dest,games.end());
     selected=std::min(selected,std::max(0,int(games.size())-1));
     icons.clear();
 }
@@ -560,7 +569,7 @@ Request Menu::update(Keys k){
                         auto cfg=game_settings(g);
                         cfg.erase("force_lfs");
                         Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
-                        g.is_switch1=false;
+                        tabs_dirty=true; g.is_switch1=false;
                         opt_debug_log=!g.id.empty()&&Flow::Exists(g.Folder()+"/debug");
                         cursor=0;
                     }
@@ -615,7 +624,7 @@ Request Menu::update(Keys k){
                     auto cfg=game_settings(g);
                     cfg["force_lfs"]="1";
                     Flow::WriteSettings(g.Folder()+"/game.cfg",cfg);
-                    g.is_switch1=true;
+                    tabs_dirty=true; g.is_switch1=true;
                     opt_standin=(cfg["standin"]!="0");
                     opt_sd_saves=opt_standin&&(cfg["sd_saves"]!="0");
                     const unsigned long gm=cfg["gpu_mb"].empty()?0ul:std::strtoul(cfg["gpu_mb"].c_str(),nullptr,10);
@@ -660,7 +669,12 @@ Request Menu::update(Keys k){
     if(k.plus)return {Action::Exit,{}};
     if(k.r){update_notice.clear();return {Action::CheckUpdate,{},{}};}
     if(k.l){settings_cursor=0;screen=Screen::Settings;return {};}
-    if(k.zl){
+    // Only physical D-pad presses at a row boundary change tabs.
+    const bool tab_edge=(k.pad_left!=k.pad_right) && !k.up && !k.down &&
+        (games.empty() || (k.pad_left && selected%3==0) ||
+         (k.pad_right && (selected%3==2 || selected+1==int(games.size()))));
+    if(k.zl || tab_edge){
+        const bool refresh=tabs_dirty || library_filter==2;
         if(library_filter==2){
             auto cfg=Flow::ReadSettings(Flow::kMenuCfg);
             cfg["library_filter"]="all";
@@ -669,7 +683,11 @@ Request Menu::update(Keys k){
         }
         switch1_tab=!switch1_tab;
         std::swap(selected,other_selection);
-        scan();
+        if(refresh)scan();
+        else{
+            games.swap(other_games);
+            selected=std::min(selected,std::max(0,int(games.size())-1));
+        }
         return {};
     }
     if(k.zr){
@@ -733,6 +751,7 @@ void Menu::draw(Canvas& c){
         c.FillRoundRect(x,111,122,39,12,active?accent:panel);
         text(c,x+23,137,i==0?"Switch 1":"Switch 2",17,active?bg:white);
     }
+    text(c,420,139,tr("D-pad: nas bordas","D-pad: row edges"),14,muted);
     text(c,620,139,std::string(tr("ZR  Filtro: ","ZR  Filter: "))+filter_label,14,library_filter?accent:muted);
     text(c,875,139,tr("L  Ajustes","L  Settings"),14,muted);
     text(c,1050,139,std::to_string(games.size())+tr(" jogos encontrados"," games found"),14,muted);
@@ -743,6 +762,8 @@ void Menu::draw(Canvas& c){
         c.FillRoundRect(155,387,260,52,12,accent);text(c,174,421,tr("−  Escolher pasta","−  Choose folder"),22,bg);
     }else{
         const int page=selected/6*6;
+        // Bound decoded covers while leaving room for a full six-card page.
+        if(icons.size()>24)icons.clear();
         for(int i=page;i<std::min(page+6,int(games.size()));++i){
             auto& g=games[i];const int x=116+(i-page)%3*380,y=162+(i-page)/3*220;
             const bool focus=i==selected;
@@ -754,7 +775,14 @@ void Menu::draw(Canvas& c){
             c.FillRoundRect(x+14,y+14,130,130,12,MakeColor(35,48,63));
             if(!it->second.Empty())image(c,it->second,x+18,y+18,122,122);
             else{text(c,x+58,y+95,"N",49,accent);}
-            const char* card_status=!g.error.empty()?tr("VERIFICAR ARQUIVO","CHECK FILE"):(g.is_switch1&&sw1_extracted(g)?tr("EXTRAÍDO · PRONTO","EXTRACTED · READY"):tr("PRONTO PARA VERIFICAR","READY TO VERIFY"));
+            // Only the displayed status is cached. Operations still check the filesystem.
+            bool ready=false;
+            if(g.is_switch1 && !g.id.empty() && g.error.empty()){
+                auto entry=card_ready.try_emplace(g.id,false);
+                if(entry.second)entry.first->second=sw1_extracted(g);
+                ready=entry.first->second;
+            }
+            const char* card_status=!g.error.empty()?tr("VERIFICAR ARQUIVO","CHECK FILE"):(ready?tr("EXTRAÍDO · PRONTO","EXTRACTED · READY"):tr("PRONTO PARA VERIFICAR","READY TO VERIFY"));
             text(c,x+158,y+40,card_status,10,g.error.empty()?accent:MakeColor(255,171,123));
             auto lines=WrapLines(font,g.title,21,184);int ty=y+73;
             for(std::size_t j=0;j<std::min<std::size_t>(3,lines.size());++j){text(c,x+158,ty,fit(lines[j],184,21),21);ty+=25;}
