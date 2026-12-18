@@ -48,13 +48,13 @@ private:
     int other_selection=0;
     std::vector<Flow::Game> games, other_games;
     bool tabs_dirty=false;
-    std::map<std::string,bool> card_ready;
+    std::map<std::string,unsigned> badge_flags;
     std::map<std::string,SwitchFrontend::Ui::Image> icons;
     SwitchFrontend::Ui::Font font;
     std::string folder{Flow::kDefaultGames},picker{ "/" },title,detail;
     std::vector<std::string> dirs;
     enum class Screen {Library,Picker,Options,Message,Memory,Donor,Mods,DeleteConfirm,UpdatePicker,Update,Restart,Settings} screen{Screen::Library};
-    int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},mods_cursor{},upd_cursor{},delete_cursor{},library_filter{},game_lang{};
+    int selected{},cursor{},folder_cursor{},memory_cursor{},settings_cursor{},donor_cursor{},mods_cursor{},upd_cursor{},delete_cursor{},game_lang{};
     std::string upd_picker{"/"};
     std::vector<std::string> upd_entries;
     std::vector<DonorEntry> donors;

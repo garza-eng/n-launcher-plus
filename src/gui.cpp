@@ -17,6 +17,24 @@ using namespace SwitchFrontend::Ui;
 namespace {
 const u32 bg=MakeColor(12,17,25),panel=MakeColor(22,29,40),line=MakeColor(43,54,70);
 const u32 white=MakeColor(238,244,250),muted=MakeColor(144,162,184),accent=MakeColor(80,226,184);
+constexpr int columns=5;
+void status_icon(Canvas& c,int x,int y,bool puzzle,bool active){
+    const auto ink=active?white:MakeColor(107,119,133);
+    for(int v=-11;v<=11;++v)for(int u=-11;u<=11;++u){
+        const int r=u*u+v*v;
+        bool paint=r>=90 && r<=123;
+        if(puzzle){
+            const bool square=u>=-5&&u<=4&&v>=-4&&v<=5;
+            const bool tab=u*u+(v+5)*(v+5)<=4 || (u-5)*(u-5)+v*v<=4;
+            const bool cut=(u+5)*(u+5)+v*v<=4 || u*u+(v-5)*(v-5)<=4;
+            paint=paint || ((square||tab)&&!cut);
+        }else{
+            paint=paint || (u>=-2&&u<=2&&(v==-6||v==-4||(v>=-2&&v<=0))) ||
+                (v>=1&&v<=6&&u>=v-6&&u<=6-v);
+        }
+        if(paint)c.Data()[(y+v)*c.Width()+x+u]=ink;
+    }
+}
 void image(Canvas& c,const Image& i,int x,int y,int w,int h){
     if(i.Empty())return;
     for(int dy=0;dy<h;++dy)for(int dx=0;dx<w;++dx)
@@ -160,20 +178,14 @@ void Menu::scan(){
         if(!g.is_switch1&&g.format=="nup"&&!g.id.empty()&&Flow::ReadSettings(g.Folder()+"/game.cfg")["force_lfs"]=="1")
             g.is_switch1=true;
     }
-    if(library_filter==1){
-        games.erase(std::remove_if(games.begin(),games.end(),[](const Flow::Game& g){return g.path.empty();}),games.end());
-    }else if(library_filter==2){
-        games.erase(std::remove_if(games.begin(),games.end(),[](const Flow::Game& g){return !g.is_switch1||!sw1_extracted(g);}),games.end());
-    }
-    // Follow the same effective platform as the existing card badges.
-    if(initial_scan || (library_filter==2 && !switch1_tab)){
-        switch1_tab=library_filter==2 || (!games.empty() &&
-            std::all_of(games.begin(),games.end(),[](const Flow::Game& g){return g.is_switch1;}));
+    if(initial_scan){
+        switch1_tab=!games.empty() && std::all_of(games.begin(),games.end(),
+            [](const Flow::Game& g){return g.is_switch1;});
         initial_scan=false;
     }
     other_games.clear();
     tabs_dirty=false;
-    card_ready.clear();
+    badge_flags.clear();
     auto dest=games.begin();
     for(auto it=games.begin();it!=games.end();++it){
         if(it->is_switch1!=switch1_tab)other_games.push_back(std::move(*it));
@@ -189,7 +201,7 @@ void Menu::scan(){
 std::string Menu::game_language_code()const{
     return (game_lang>=0&&game_lang<kGameLangCount)?std::string(kGameLangs[game_lang].code):std::string{};
 }
-void Menu::start(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;english=cfg["language"]=="en";beta_updates=cfg["update_channel"]=="beta";allow_exploit_donors=cfg["allow_exploit_donors"]=="1";library_filter=cfg["library_filter"]=="folder"?1:cfg["library_filter"]=="extracted"?2:0;game_lang=find_game_lang(cfg["game_language"]);if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
+void Menu::start(){auto cfg=Flow::ReadSettings(Flow::kMenuCfg);automatic_updates=cfg["check_updates"]!="0";startup_check_pending=automatic_updates;english=cfg["language"]=="en";beta_updates=cfg["update_channel"]=="beta";allow_exploit_donors=cfg["allow_exploit_donors"]=="1";game_lang=find_game_lang(cfg["game_language"]);if(cfg.count("games")&&Flow::IsFolder(cfg["games"]))folder=cfg["games"];scan();}
 void Menu::folders(){dirs=Flow::ListFolders(picker);dirs.erase(std::remove_if(dirs.begin(),dirs.end(),[](const std::string& s){auto tail=s.size()>=4?s.substr(s.size()-4):"";std::transform(tail.begin(),tail.end(),tail.begin(),[](unsigned char c){return std::tolower(c);});return tail==".nup"||tail==".nsp"||tail==".nsz"||tail==".xci";}),dirs.end());folder_cursor=0;}
 std::vector<std::string> Menu::message_lines(){
     std::vector<std::string> lines;std::istringstream input(detail);std::string paragraph;
@@ -358,8 +370,8 @@ Request Menu::update(Keys k){
     if(working){if(k.b)cancel=true;return {};}
     if(screen==Screen::Settings){
         if(k.b){screen=Screen::Library;return {};}
-        if(k.up)settings_cursor=(settings_cursor+5)%6;
-        if(k.down)settings_cursor=(settings_cursor+1)%6;
+        if(k.up)settings_cursor=(settings_cursor+4)%5;
+        if(k.down)settings_cursor=(settings_cursor+1)%5;
         if(k.a||k.left||k.right){
             auto cfg=Flow::ReadSettings(Flow::kMenuCfg);
             if(settings_cursor==0){
@@ -375,11 +387,6 @@ Request Menu::update(Keys k){
                 if(Flow::WriteSettings(Flow::kMenuCfg,cfg))beta_updates=!beta_updates;
                 else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
             }else if(settings_cursor==3){
-                const int next=(library_filter+(k.left?2:1))%3;
-                cfg["library_filter"]=next==1?"folder":next==2?"extracted":"all";
-                if(Flow::WriteSettings(Flow::kMenuCfg,cfg)){library_filter=next;scan();}
-                else report(tr("Não foi possível salvar","Could not save"),tr("A preferência anterior foi mantida.","The previous preference was kept."));
-            }else if(settings_cursor==4){
                 const int next=(game_lang+(k.left?kGameLangCount-1:1))%kGameLangCount;
                 cfg["game_language"]=kGameLangs[next].code;
                 if(Flow::WriteSettings(Flow::kMenuCfg,cfg))game_lang=next;
@@ -669,42 +676,32 @@ Request Menu::update(Keys k){
     if(k.plus)return {Action::Exit,{}};
     if(k.r){update_notice.clear();return {Action::CheckUpdate,{},{}};}
     if(k.l){settings_cursor=0;screen=Screen::Settings;return {};}
-    // Only physical D-pad presses at a row boundary change tabs.
-    const bool tab_edge=(k.pad_left!=k.pad_right) && !k.up && !k.down &&
-        (games.empty() || (k.pad_left && selected%3==0) ||
-         (k.pad_right && (selected%3==2 || selected+1==int(games.size()))));
-    if(k.zl || tab_edge){
-        const bool refresh=tabs_dirty || library_filter==2;
-        if(library_filter==2){
-            auto cfg=Flow::ReadSettings(Flow::kMenuCfg);
-            cfg["library_filter"]="all";
-            if(!Flow::WriteSettings(Flow::kMenuCfg,cfg))return {};
-            library_filter=0;
-        }
-        switch1_tab=!switch1_tab;
+    // Triggers select a specific platform. At a row edge the D-pad toggles.
+    const bool edge=(k.pad_left!=k.pad_right) && !k.up && !k.down &&
+        (games.empty() || (k.pad_left && selected%columns==0) ||
+         (k.pad_right && (selected%columns==columns-1 || selected+1==int(games.size()))));
+    if(k.zl || k.zr || edge){
+        if(k.zl && k.zr)return {};
+        const bool target=k.zl || (!k.zr && !switch1_tab);
+        if(target==switch1_tab)return {};
+        switch1_tab=target;
         std::swap(selected,other_selection);
-        if(refresh)scan();
+        if(tabs_dirty)scan();
         else{
             games.swap(other_games);
             selected=std::min(selected,std::max(0,int(games.size())-1));
         }
         return {};
     }
-    if(k.zr){
-        library_filter=(library_filter+1)%3;
-        auto cfg=Flow::ReadSettings(Flow::kMenuCfg);
-        cfg["library_filter"]=library_filter==1?"folder":library_filter==2?"extracted":"all";
-        Flow::WriteSettings(Flow::kMenuCfg,cfg);
-        scan();return {};
-    }
     if(k.minus){picker=Flow::IsFolder(folder)?folder:"/";folders();screen=Screen::Picker;return {};}
     if(k.x){scan();return {};}
     if(games.empty())return {};
     if(k.right&&selected+1<int(games.size()))++selected;
     if(k.left&&selected>0)--selected;
-    if(k.down)selected=std::min(selected+3,int(games.size())-1);
-    if(k.up)selected=std::max(0,selected-3);
+    if(k.down)selected=std::min(selected+columns,int(games.size())-1);
+    if(k.up)selected=std::max(0,selected-columns);
     if(k.y){
+        badge_flags.clear();
         screen=Screen::Options;cursor=0;
         const auto& g=games[selected];
         load_game_mods(g);
@@ -740,61 +737,80 @@ void Menu::draw(Canvas& c){
     c.FillRoundRect(20,132,47,47,12,MakeColor(36,72,69));
     for(int dx:{0,12})for(int dy:{0,12})c.FillRoundRect(32+dx,144+dy,9,9,2,accent);
     text(c,28,687,"SD",16,muted);
-    text(c,116,53,"N Launcher",29);text(c,116,80,tr("Sua biblioteca, direto no console.","Your library, right on the console."),16,muted);
+    text(c,116,53,"N Launcher Plus",29);text(c,116,80,tr("Sua biblioteca, direto no console.","Your library, right on the console."),16,muted);
     c.FillRoundRect(1040,31,202,34,17,panel);text(c,1058,54,"N Launcher  /  " NX2LINK_VERSION,14,accent);
     c.FillRect(115,101,1128,1,line);
-    const char* filter_label=library_filter==1?tr("Pasta atual","Current folder"):library_filter==2?tr("Extraídos","Extracted"):tr("Todos","All");
-    text(c,116,139,"ZL",15,muted);
     for(int i=0;i<2;++i){
         const bool active=switch1_tab==(i==0);
-        const int x=157+i*132;
-        c.FillRoundRect(x,111,122,39,12,active?accent:panel);
-        text(c,x+23,137,i==0?"Switch 1":"Switch 2",17,active?bg:white);
+        const int x=116+i*178;
+        c.FillRoundRect(x,110,166,38,12,active?accent:panel);
+        text(c,x+17,135,i==0?"ZL   Switch 1":"ZR   Switch 2",17,active?bg:white);
     }
-    text(c,420,139,tr("D-pad: nas bordas","D-pad: row edges"),14,muted);
-    text(c,620,139,std::string(tr("ZR  Filtro: ","ZR  Filter: "))+filter_label,14,library_filter?accent:muted);
     text(c,875,139,tr("L  Ajustes","L  Settings"),14,muted);
     text(c,1050,139,std::to_string(games.size())+tr(" jogos encontrados"," games found"),14,muted);
     if(games.empty()){
         text(c,155,260,tr("Nenhum jogo nesta aba","No games in this tab"),36);
-        text(c,155,305,tr("ZL troca de aba. ZR muda o filtro.","Press ZL to switch tabs or ZR to change the filter."),22,muted);
+        text(c,155,305,tr("ZL para Switch 1, ZR para Switch 2.","Press ZL for Switch 1 or ZR for Switch 2."),22,muted);
         text(c,155,344,tr("Arquivos completos e pastas com partes 00, 01… são aceitos.","Single files and split folders (00, 01…) are supported."),18,muted);
         c.FillRoundRect(155,387,260,52,12,accent);text(c,174,421,tr("−  Escolher pasta","−  Choose folder"),22,bg);
     }else{
-        const int page=selected/6*6;
-        // Bound decoded covers while leaving room for a full six-card page.
-        if(icons.size()>24)icons.clear();
-        for(int i=page;i<std::min(page+6,int(games.size()));++i){
-            auto& g=games[i];const int x=116+(i-page)%3*380,y=162+(i-page)/3*220;
+        constexpr int count=2*columns, side=176;
+        const int page=selected/count*count;
+        text(c,522,135,std::to_string(1+page/count)+" / "+std::to_string((games.size()+count-1)/count),16,muted);
+        for(int i=page;i<std::min(page+count,int(games.size()));++i){
+            const auto& g=games[i];
+            const int x=135+(i-page)%columns*228,y=161+(i-page)/columns*216;
             const bool focus=i==selected;
-            c.FillRoundRect(x-3,y-3,365,206,17,focus?accent:line);
-            c.FillRoundRect(x,y,359,200,14,panel);
-            const std::string ikey=!g.id.empty()?g.id:g.path;
-            auto [it,added]=icons.try_emplace(ikey);
-            if(added&&!g.id.empty())Images::LoadFile(Flow::OnCard(std::string(Flow::kCache)+"/"+g.id+".jpg"),it->second,256);
-            c.FillRoundRect(x+14,y+14,130,130,12,MakeColor(35,48,63));
-            if(!it->second.Empty())image(c,it->second,x+18,y+18,122,122);
-            else{text(c,x+58,y+95,"N",49,accent);}
-            // Only the displayed status is cached. Operations still check the filesystem.
-            bool ready=false;
-            if(g.is_switch1 && !g.id.empty() && g.error.empty()){
-                auto entry=card_ready.try_emplace(g.id,false);
-                if(entry.second)entry.first->second=sw1_extracted(g);
-                ready=entry.first->second;
+            const std::string key=g.id.empty()?g.path:g.id;
+            auto [it,added]=icons.try_emplace(key);
+            if(added && !g.id.empty())
+                Images::LoadFile(Flow::OnCard(std::string(Flow::kCache)+"/"+g.id+".jpg"),it->second,256);
+            c.FillRoundRect(x-5,y-5,side+10,side+10,12,focus?MakeColor(54,237,243):line);
+            if(!it->second.Empty())image(c,it->second,x,y,side,side);
+            else{
+                c.FillRect(x,y,side,side,panel);
+                text(c,x+53,y+103,"N+",43,accent);
             }
-            const char* card_status=!g.error.empty()?tr("VERIFICAR ARQUIVO","CHECK FILE"):(ready?tr("EXTRAÍDO · PRONTO","EXTRACTED · READY"):tr("PRONTO PARA VERIFICAR","READY TO VERIFY"));
-            text(c,x+158,y+40,card_status,10,g.error.empty()?accent:MakeColor(255,171,123));
-            auto lines=WrapLines(font,g.title,21,184);int ty=y+73;
-            for(std::size_t j=0;j<std::min<std::size_t>(3,lines.size());++j){text(c,x+158,ty,fit(lines[j],184,21),21);ty+=25;}
-            text(c,x+158,y+153,Flow::HumanSize(g.size),17,muted);
-            const auto sw1_color=MakeColor(96,198,255);
-            const auto plat_color=g.is_switch1?sw1_color:accent;
-            std::string badge=g.format=="nup"?(g.is_switch1?"SW1 · NUP":"SW2 · NUP"):(g.format=="xci"?"SW1 · XCI":g.format=="nsz"?"SW1 · NSZ":g.format=="sw1"?tr("SW1 · PRONTO","SW1 · READY"):"SW1 · NSP");
-            if(g.parts>1)badge+=" · "+std::to_string(g.parts)+tr("P","P");
-            if(!g.update_path.empty())badge+=" · +UPD";
-            if(!g.dlc_paths.empty())badge+=" · +DLC";
-            text(c,x+16,y+180,badge,12,plat_color);
-            text(c,x+202,y+180,g.id.empty()?tr("ID indisponível","ID unavailable"):g.id,11,muted);
+            if(!g.error.empty()){
+                c.FillRoundRect(x+6,y+6,30,30,10,MakeColor(255,171,123));
+                text(c,x+18,y+28,"!",20,bg);
+            }
+            text(c,x,y+27+side,fit(g.title,focus?121:side,17),17,focus?white:muted);
+            if(focus && screen==Screen::Library){
+                const auto id=g.path+"|"+g.id;
+                auto entry=badge_flags.try_emplace(id,0u);
+                if(entry.second){
+                    bool dlc=!g.dlc_paths.empty(),upd=!g.update_path.empty();
+                    // Read once per selection and never change settings while drawing.
+                    if(g.format!="nup"&&!g.id.empty()){
+                        auto cfg=Flow::ReadSettings(g.Folder()+"/game.cfg");
+                        if(cfg["dlc"]=="0")dlc=false;
+                        else if(!dlc){
+                            std::istringstream paths(cfg["dlc_paths"]);
+                            std::string path;
+                            while(std::getline(paths,path,'|')){
+                                if(!path.empty()&&Flow::Exists(path)){dlc=true;break;}
+                            }
+                        }
+                        const auto& update=cfg["update_path"];
+                        if(update=="off")upd=false;
+                        else if(!upd&&!update.empty())upd=Flow::Exists(update);
+                    }
+                    entry.first->second=(dlc?1u:0u)|(upd?2u:0u);
+                }
+                status_icon(c,x+137,y+side+21,true,(entry.first->second&1u)!=0);
+                status_icon(c,x+165,y+side+21,false,(entry.first->second&2u)!=0);
+            }
+        }
+        // Evict only off-page artwork, never the page being drawn.
+        for(auto it=icons.begin();icons.size()>24 && it!=icons.end();){
+            bool visible=false;
+            for(int i=page;i<std::min(page+count,int(games.size()));++i){
+                const auto& g=games[i];
+                if(it->first==(g.id.empty()?g.path:g.id)){visible=true;break;}
+            }
+            if(visible)++it;
+            else it=icons.erase(it);
         }
     }
     if(!update_notice.empty())text(c,116,607,fit(update_notice,1125,16),16,muted);
@@ -810,7 +826,6 @@ void Menu::draw(Canvas& c){
                 tr("Verificar atualizações ao abrir","Check for updates on startup"),
                 tr("Idioma do menu / Language","Menu language / Idioma"),
                 tr("Canal de atualização","Update channel"),
-                tr("Filtro da biblioteca","Library filter"),
                 tr("Idioma dos jogos (Switch 2)","Game language (Switch 2)"),
                 tr("Doador manual de exploit (SW1)","Manual exploit donor (SW1)")
             };
@@ -819,12 +834,11 @@ void Menu::draw(Canvas& c){
                 automatic_updates?tr("Ativada","Enabled"):tr("Desativada","Disabled"),
                 english?"English":"Português",
                 beta_updates?tr("Testes (Beta)","Test (Beta)"):tr("Estável","Stable"),
-                filter_label,
                 gl_val,
                 allow_exploit_donors?tr("Permitido (risco!)","Allowed (risk!)"):tr("Bloqueado","Blocked")
             };
-            for(int i=0;i<6;++i){
-                int y=192+i*44;
+            for(int i=0;i<5;++i){
+                int y=192+i*50;
                 c.FillRoundRect(265,y,750,38,9,settings_cursor==i?MakeColor(36,72,69):bg);
                 text(c,283,y+26,s_labels[i],18,settings_cursor==i?accent:white);
                 text(c,785,y+26,fit(s_values[i],215,16),16,accent);
@@ -839,9 +853,6 @@ void Menu::draw(Canvas& c){
                 ?tr("Estável instala apenas releases públicas. Testes (Beta) permite baixar builds de teste (beta-latest) direto pelo R sem afetar usuários estáveis.",
                     "Stable installs public releases only. Test (Beta) lets you install rolling test builds (beta-latest) via R without affecting stable users.")
                 :settings_cursor==3
-                ?tr("Escolhe o que exibir na biblioteca: Todos, apenas os arquivos da Pasta atual, ou apenas jogos Switch 1 Extraídos (atalho: ZR na biblioteca).",
-                    "Choose what to show in the library: All, only files in the Current folder, or only Extracted Switch 1 games (shortcut: ZR in library).")
-                :settings_cursor==4
                 ?tr("Força o idioma informado aos jogos Switch 2 (.nup) mesmo com o console em inglês (ex.: CivSwitch). Sistema mantém o idioma padrão do console.",
                     "Overrides the language reported to Switch 2 (.nup) games even when the console is in English (e.g., CivSwitch). System keeps the console default.")
                 :tr("Permite listar jogos de exploit (Civ VII, SmileBASIC 4, Seedsow) na escolha MANUAL de doador. Nunca são usados no automático. Risco de afetar o desbloqueio!",
@@ -864,7 +875,8 @@ void Menu::draw(Canvas& c){
                     sub+=" · "+std::string(tr("Extraído v","Extracted v"))+ex.version;
                 }
             }
-            text(c,270,175,tr("Opções do jogo","Game options"),28);text(c,270,210,fit(sub,730,18),18,muted);
+            text(c,270,175,tr("Opções do jogo","Game options"),28);
+            text(c,720,174,fit(g.format+"  ·  "+Flow::HumanSize(g.size),285,17),17,accent);text(c,270,210,fit(sub,730,18),18,muted);
             std::string row_str[9];
             const int nrows=9;
             int active_mods=0;
